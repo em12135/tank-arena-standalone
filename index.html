@@ -33,11 +33,12 @@
   canvas { display: block; }
   .side { min-height: 0; display: flex; flex-direction: column; gap: 12px; }
 
-  /* 积分榜 */
-  .board { flex: none; max-height: 55%; display: flex; flex-direction: column; }
+  /* 排行榜：胜场榜和击杀榜并排 */
+  .board { flex: none; max-height: 58%; display: flex; flex-direction: column; }
   .board-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
   .board-head .hint { margin-left: auto; }
-  #scores { overflow: auto; min-height: 0; }
+  #scores { overflow: auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 14px; align-items: start; }
+  .rank-title { font-size: 12px; font-weight: 600; color: #666; padding: 2px 4px; border-bottom: 1px solid #e3e3e0; position: sticky; top: 0; background: #fff; z-index: 1; }
   table.score-table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .score-table th { white-space: nowrap; font-weight: 600; color: #666; font-size: 12px; text-align: right; padding: 3px 4px; border-bottom: 1px solid #e3e3e0; position: sticky; top: 0; background: #fff; }
   .score-table td { text-align: right; padding: 3px 4px; border-bottom: 1px solid #f0f0ed; white-space: nowrap; }
@@ -49,9 +50,14 @@
   .score-table tr.dead td.who { color: #999; text-decoration: line-through; }
   .score-table tr.lead td { background: #f3f8f1; }
   .score-table td.errline { text-align: left; white-space: normal; color: #b3261e; font-size: 12px; word-break: break-all; padding-top: 0; }
+  .score-table.rank-table td { padding: 2px 4px; line-height: 17px; }
+  .score-table.rank-table td.num { font-weight: 700; font-size: 14px; }
+  .score-table.rank-table td.num small { font-weight: 400; font-size: 11px; color: #888; margin-left: 2px; }
   .dot { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .flag { display: inline-block; width: 12px; height: 12px; line-height: 12px; margin-right: 4px; border-radius: 6px; background: #b3261e; color: #fff; font-size: 10px; font-weight: 700; text-align: center; vertical-align: 0; cursor: help; }
+  .warn-text { color: #b3261e; }
 
-  /* 标签页：参赛选手 / 战报 / 提示词 */
+  /* 标签页：参赛选手 / 战报 / 数据 / 提示词 */
   .tabs-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-top: 6px; }
   .tabs { flex: none; display: flex; gap: 4px; border-bottom: 1px solid #e3e3e0; margin-bottom: 8px; }
   .tabs button { border: none; background: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 10px; color: #666; }
@@ -116,7 +122,7 @@
 
   <aside class="side">
     <div class="panel board">
-      <div class="board-head"><strong>积分榜</strong><span class="hint" id="boardInfo"></span></div>
+      <div class="board-head"><strong>排行榜</strong><span class="hint" id="boardInfo"></span></div>
       <div id="scores"></div>
     </div>
 
@@ -124,10 +130,11 @@
       <div class="tabs" role="tablist">
         <button data-tab="slots" class="active">参赛选手 <span class="hint" id="tabSlotCount"></span></button>
         <button data-tab="log">战报</button>
+        <button data-tab="stats">数据</button>
         <button data-tab="prompt">提示词</button>
       </div>
       <div class="pane" data-pane="slots">
-        <div class="hint">勾选的选手参赛（2 到 12 个），人越多地图越大。把各模型写的代码贴进去；代码在本页主线程执行，死循环会卡死页面，贴之前扫一眼。内容会自动存到浏览器本地。</div>
+        <div class="hint">勾选的选手参赛（2 到 12 个），人越多地图越大。把各模型写的代码贴进去；每个选手的代码在各自的独立线程里运行，单帧超过 1 秒（比如死循环）会被中止，判本局出局。内容会自动存到浏览器本地。<span id="runMode" class="warn-text" hidden> 当前浏览器起不了独立线程，选手代码改在页面里直接运行，没有超时保护，死循环会卡死页面。</span></div>
         <div id="slots" style="margin-top:8px"></div>
         <div class="slots-foot">
           <button id="btnAdd">+ 添加选手</button>
@@ -137,6 +144,10 @@
       <div class="pane" data-pane="log" hidden>
         <ol id="log" reversed></ol>
         <div class="hint" id="logEmpty">比赛开始后这里显示击杀和每局结果</div>
+      </div>
+      <div class="pane" data-pane="stats" hidden>
+        <div id="stats"></div>
+        <div class="hint" style="margin-top:6px">耗时是 decide 每帧的平均 / 最慢毫秒数。超时指单帧超过 1 秒被中止的次数，累计 3 次取消本场资格。</div>
       </div>
       <div class="pane pane-prompt" data-pane="prompt" hidden>
         <div class="hint">发给每个模型的同一份提示词，模型返回的代码贴到「参赛选手」里。</div>
@@ -148,13 +159,23 @@
 </main>
 
 <script src="engine.js"></script>
+<script src="runner.js"></script>
+<script src="render.js"></script>
 <script src="bots.js"></script>
 <script>
 (function () {
   'use strict';
-  const { RULES, MAX_PLAYERS, mapSizeFor, compileBot, createRound, stepRound, drawRound } = TankArena;
+  const { RULES, MAX_PLAYERS, mapSizeFor, createRound, advanceRound, forfeitTank, snapshot,
+    createBotPool, BOT_LIMITS, createFx, drawScene } = TankArena;
   const MARGIN = 24;
   const STORE_KEY = 'tank-arena-slots-v1';
+  const LEAD = 40;            // 模拟最多比画面领先多少步，这样画面能提前知道哪一发会决定胜负
+  const KEEP = 12;            // 画面位置之前保留多少步快照，画拖尾用
+  const SLOW_MAX_SPEED = 4;   // 速度比这个更快时不做决胜慢放
+  const SLOW_SECONDS = 1.5;   // 命中前慢放多久
+  const SLOW_AFTER_MS = 1000; // 命中后再慢放多久
+  const SLOW_FX = 0.3;        // 慢放时爆炸等特效的速度
+  const END_PAUSE_MS = 1500;  // 一局结束到下一局开始的停顿
   const PALETTE = ['#3a8a4a', '#7b4fc9', '#d0632b', '#2f6fb5', '#c2366b', '#b08a12',
     '#1f8f8a', '#6b4a2b', '#e05a47', '#5b6b7a', '#8bb22f', '#9c3fb0'];
   const DEFAULT_SLOTS = [
@@ -287,36 +308,26 @@
   }
 
   // ---------- 比赛流程 ----------
+  // 模拟和画面是分开的：模拟（sim）按步推进，每步的快照存进 view.frames；
+  // 画面按自己的时钟（view.dispT，单位是步）在快照之间插值播放，击杀、胜负也是画面播到那一步才记分和写战报。
   let match = null;
-  let preview = null;
+  let view = null;       // 当前这一局的画面状态
+  let preview = null;    // 没开赛时显示的地图预览
   let running = false;
+  let startToken = 0;
+  let playClock = 0;     // 比赛进行中累计的毫秒数，暂停时不走
+  const fx = createFx();
 
   function enabledSlots() {
     return slots.map((s, i) => ({ s, i })).filter(x => x.s.enabled);
   }
 
-  function makePlayers(withCode) {
-    const list = enabledSlots();
-    const players = [];
-    let ok = true;
-    list.forEach(({ s, i }, n) => {
-      let decide = null;
-      const errBox = slotEls[i].querySelector('.err');
-      if (withCode) {
-        try {
-          decide = compileBot(s.code);
-          errBox.textContent = '';
-        } catch (e) {
-          errBox.textContent = '加载失败：' + e.message;
-          ok = false;
-        }
-      }
-      players.push({
-        id: n + 1, slot: i, name: (s.name || '选手 ' + (i + 1)).trim(), color: s.color, decide,
-        stats: { errors: 0, lastError: '', calls: 0, totalMs: 0, maxMs: 0 },
-      });
-    });
-    return ok ? players : null;
+  function makePlayers() {
+    return enabledSlots().map(({ s, i }, n) => ({
+      id: n + 1, slot: i, name: (s.name || '选手 ' + (i + 1)).trim(), color: s.color, code: s.code,
+      decide: null, disqualified: false,
+      stats: { errors: 0, lastError: '', calls: 0, totalMs: 0, maxMs: 0, timeouts: 0 },
+    }));
   }
 
   function seedFor(roundIndex) {
@@ -326,39 +337,133 @@
 
   function refreshPreview() {
     if (match) return;
-    const players = makePlayers(false);
-    preview = players.length ? createRound(players, seedFor(0)) : null;
+    const players = makePlayers();
+    const round = players.length ? createRound(players, seedFor(0)) : null;
+    preview = round && { round, snap: snapshot(round) };
     $('status').textContent = players.length < 2 ? '至少勾选 2 个选手' : '准备就绪，点「开始比赛」';
   }
 
-  function startMatch() {
+  function stopMatch() {
+    startToken++;
+    if (match) match.pool.dispose();
+    match = null;
+    view = null;
+    running = false;
+    fx.reset();
+  }
+
+  async function startMatch() {
     if (enabledSlots().length < 2) { $('status').textContent = '至少勾选 2 个选手'; return; }
-    const players = makePlayers(true);
-    if (!players) { $('status').textContent = '有选手的代码加载失败，看「参赛选手」里的红字'; showTab('slots'); return; }
+    stopMatch();
+    const token = startToken;
+    const players = makePlayers();
+    const errBox = p => { const el = slotEls[p.slot]; return el ? el.querySelector('.err') : null; };
+    players.forEach(p => { const b = errBox(p); if (b) b.textContent = ''; });
+    refreshPreview();
+    $('status').textContent = '正在加载选手代码…';
+    $('btnStart').disabled = true;
+    $('btnPause').disabled = true;
+    $('btnSkip').disabled = true;
+    const pool = createBotPool(players);
+    let errors;
+    try { errors = await pool.init(); }
+    finally { $('btnStart').disabled = false; }
+    if (token !== startToken) { pool.dispose(); return; }
+    $('runMode').hidden = pool.mode !== 'inline';
+    let ok = true;
+    errors.forEach((e, n) => {
+      if (!e) return;
+      ok = false;
+      const b = errBox(players[n]);
+      if (b) b.textContent = '加载失败：' + e;
+    });
+    if (!ok) {
+      pool.dispose();
+      $('status').textContent = '有选手的代码加载失败，看「参赛选手」里的红字';
+      showTab('slots');
+      return;
+    }
     match = {
-      players,
+      players, pool,
       totalRounds: Math.max(1, Math.min(999, Number($('rounds').value) || 1)),
       roundIndex: 0,
       wins: {}, kills: {}, selfKills: {}, draws: 0,
-      round: null, pauseUntil: 0, finished: false,
+      finished: false,
     };
     players.forEach(p => { match.wins[p.id] = 0; match.kills[p.id] = 0; match.selfKills[p.id] = 0; });
     $('log').innerHTML = '';
     showTab('log');
-    match.round = createRound(players, seedFor(0));
-    stepAcc = 0; blend = 1;
     running = true;
     $('btnPause').disabled = false;
     $('btnSkip').disabled = false;
     $('btnPause').textContent = '暂停';
     $('btnStart').textContent = '重新开始';
-    log('第 1 局开始');
+    startRound(0);
   }
 
-  function nameOf(id) {
-    const p = match.players.find(p => p.id === id);
-    return p ? p.name : '?';
+  async function startRound(index) {
+    const m = match;
+    const round = createRound(m.players, seedFor(index));
+    const v = view = {
+      round, frames: [snapshot(round)], base: 0, hits: new Map(), events: [],
+      dispT: 0, decisiveAt: null, lethal: new Set(),
+      loading: true, busy: false, ended: false, endedClock: 0, slow: false, slowShown: false, slowEnd: false, advancing: false,
+    };
+    fx.reset();
+    const out = await m.pool.beginRound(round);
+    if (match !== m || view !== v) return;
+    for (const id of out) forfeitTank(round, round.tanks.find(t => t.id === id), 'out');
+    v.loading = false;
+    log('第 ' + (index + 1) + ' 局开始');
+    pump();
   }
+
+  // 让模拟往前跑，直到比画面领先够多。每一步都要等所有选手线程回话，所以是异步的
+  function pump() {
+    const v = view;
+    if (!match || match.finished || !running || !v || v.busy || v.loading) return;
+    const r = v.round;
+    if (r.over) return;
+    const speed = Number($('speed').value) || 1;
+    if (r.tick >= Math.floor(v.dispT) + Math.max(LEAD, Math.ceil(speed * 4))) return;
+    v.busy = true;
+    const alive = r.tanks.filter(t => t.alive);
+    match.pool.decide(r, alive).then(results => {
+      v.busy = false;
+      if (view !== v || r.over) return; // 这期间重新开始了，或这局被手动跳过了
+      results.forEach((res, i) => { if (res.timeout) forfeitTank(r, alive[i], 'timeout'); });
+      advanceRound(r, alive, results);
+      record(v);
+      pump();
+    });
+  }
+
+  function record(v) {
+    const r = v.round;
+    v.frames.push(snapshot(r));
+    for (const ev of r.events.splice(0)) {
+      // 画面播到第几步时这件事才算发生
+      ev.showAt = ev.type === 'end' ? ev.tick : ev.tick + 1;
+      v.events.push(ev);
+      if (ev.type === 'kill') {
+        let m = v.hits.get(ev.tick);
+        if (!m) v.hits.set(ev.tick, m = new Map());
+        m.set(ev.bulletId, { x: ev.x, y: ev.y });
+      } else if (ev.type === 'end' && ev.reason === 'elimination') {
+        // 决胜一击：把这局打完的那一发（同一步里有两发就都算）
+        const last = v.events.filter(e => e.type === 'kill' && e.tick === ev.tick - 1);
+        if (last.length) { v.decisiveAt = ev.tick; last.forEach(e => v.lethal.add(e.bulletId)); }
+      }
+    }
+  }
+
+  const frameAt = (v, tick) => v.frames[tick - v.base] || null;
+
+  function playerOf(id) {
+    return match.players.find(p => p.id === id) || { name: '?', color: '#888' };
+  }
+  const nameOf = id => playerOf(id).name;
+  const tag = id => { const p = playerOf(id); return { text: p.name, dot: p.color, color: '#222' }; };
 
   function log(text) {
     const li = document.createElement('li');
@@ -369,155 +474,275 @@
     while (ol.children.length > 200) ol.removeChild(ol.lastChild);
   }
 
-  function drainEvents() {
-    const r = match.round;
-    for (const ev of r.events.splice(0)) {
-      const t = (ev.tick / RULES.fps).toFixed(1) + 's';
-      if (ev.type === 'kill') {
-        if (ev.killerId === ev.victimId) {
-          match.selfKills[ev.victimId]++;
-          log('[' + t + '] ' + nameOf(ev.victimId) + ' 被自己的反弹子弹击毁');
-        } else {
-          match.kills[ev.killerId]++;
-          log('[' + t + '] ' + nameOf(ev.killerId) + ' 击毁了 ' + nameOf(ev.victimId));
-        }
-      } else if (ev.type === 'end') {
-        const n = match.roundIndex + 1;
-        if (ev.winnerId != null) {
-          match.wins[ev.winnerId]++;
-          log('第 ' + n + ' 局：' + nameOf(ev.winnerId) + ' 获胜');
-        } else {
-          match.draws++;
-          log('第 ' + n + ' 局：平局（' + (ev.reason === 'timeout' ? '超时' : '同归于尽') + '）');
-        }
+  // 画面播到了这件事发生的那一步：记分、写战报、放特效
+  function showEvent(v, ev) {
+    const r = v.round;
+    const t = (ev.tick / RULES.fps).toFixed(1) + 's';
+    const posOf = id => {
+      const f = frameAt(v, ev.showAt) || v.frames[v.frames.length - 1];
+      return f.tanks[r.tanks.findIndex(tk => tk.id === id)];
+    };
+    if (ev.type === 'kill') {
+      const pos = posOf(ev.victimId);
+      fx.explode(pos.x, pos.y, playerOf(ev.victimId).color, v.decisiveAt === ev.showAt);
+      if (ev.killerId === ev.victimId) {
+        match.selfKills[ev.victimId]++;
+        log('[' + t + '] ' + nameOf(ev.victimId) + ' 被自己的反弹子弹击毁');
+        fx.notify([tag(ev.victimId), { text: '被自己的子弹击毁' }]);
+      } else {
+        match.kills[ev.killerId]++;
+        log('[' + t + '] ' + nameOf(ev.killerId) + ' 击毁了 ' + nameOf(ev.victimId));
+        fx.notify([tag(ev.killerId), { text: '击毁' }, tag(ev.victimId)]);
+      }
+    } else if (ev.type === 'forfeit') {
+      const pos = posOf(ev.victimId);
+      fx.fizzle(pos.x, pos.y);
+      const p = playerOf(ev.victimId);
+      const secs = BOT_LIMITS.decideMs / 1000;
+      if (ev.reason === 'timeout') {
+        log('[' + t + '] ' + p.name + ' 单帧运行超过 ' + secs + ' 秒，超时出局' +
+          (p.disqualified ? '；累计 ' + BOT_LIMITS.maxTimeouts + ' 次，取消本场资格' : ''));
+        fx.notify([tag(ev.victimId), { text: '超时出局' }]);
+      } else {
+        log('[' + t + '] ' + p.name + (p.disqualified ? ' 已被取消资格，不上场' : ' 的代码重新加载失败，本局不上场'));
+        fx.notify([tag(ev.victimId), { text: '不上场' }]);
+      }
+    } else if (ev.type === 'end') {
+      const n = match.roundIndex + 1;
+      if (ev.winnerId != null) {
+        match.wins[ev.winnerId]++;
+        log('第 ' + n + ' 局：' + nameOf(ev.winnerId) + ' 获胜');
+        fx.setBanner([tag(ev.winnerId), { text: '获胜' }]);
+      } else {
+        const why = ev.reason === 'timeout' ? '超时' : '同归于尽';
+        match.draws++;
+        log('第 ' + n + ' 局：平局（' + why + '）');
+        fx.setBanner([{ text: '平局 · ' + why }]);
       }
     }
   }
 
-  function nextRound() {
-    match.roundIndex++;
-    if (match.roundIndex >= match.totalRounds) {
-      match.finished = true;
-      running = false;
-      $('btnPause').disabled = true;
-      $('btnSkip').disabled = true;
-      const best = Math.max(...match.players.map(p => match.wins[p.id]));
-      const top = match.players.filter(p => match.wins[p.id] === best);
-      const msg = top.length === 1 ? '比赛结束，冠军：' + top[0].name + '（' + best + ' 胜）' : '比赛结束，并列第一：' + top.map(p => p.name).join('、');
-      log(msg);
-      return;
+  // 推进画面时钟。dt 是这一帧真实经过的毫秒数
+  function stepDisplay(v, dt) {
+    const r = v.round;
+    if (!v.ended && !v.loading) {
+      const speed = Number($('speed').value) || 1;
+      let rate = speed, slow = false;
+      let limit = v.base + v.frames.length - 1; // 画面不能超过模拟已经算出来的步数
+      if (speed <= SLOW_MAX_SPEED && v.decisiveAt != null) {
+        // 决胜一击前的一小段用慢速播放
+        const slowRate = Math.min(0.2, speed * 0.5);
+        const enter = v.decisiveAt - Math.round(SLOW_SECONDS * RULES.fps * slowRate);
+        if (v.dispT >= enter) { rate = slowRate; slow = true; }
+        else limit = Math.min(limit, enter);
+      }
+      v.dispT = Math.min(limit, v.dispT + rate * RULES.fps * dt / 1000);
+      v.slow = slow;
+      if (slow && !v.slowShown) { v.slowShown = true; fx.setBanner([{ text: '决胜时刻' }]); }
+      while (v.events.length && v.events[0].showAt <= v.dispT) showEvent(v, v.events.shift());
+      if (r.over && v.dispT >= r.tick) { v.ended = true; v.endedClock = playClock; v.slowEnd = slow; }
+      const keep = Math.floor(v.dispT) - KEEP;
+      while (v.base < keep && v.frames.length > 1) { v.frames.shift(); v.hits.delete(v.base); v.base++; }
     }
-    match.round = createRound(match.players, seedFor(match.roundIndex));
-    log('第 ' + (match.roundIndex + 1) + ' 局开始');
+    playClock += dt;
+    if (v.ended) {
+      // 命中后爆炸再慢放一会儿，然后停顿片刻进下一局
+      const hold = v.slowEnd ? SLOW_AFTER_MS : 0;
+      v.slow = v.slowEnd && playClock - v.endedClock < hold;
+      if (!v.advancing && playClock - v.endedClock >= hold + END_PAUSE_MS) nextRound();
+    }
+  }
+
+  function nextRound() {
+    view.advancing = true;
+    match.roundIndex++;
+    if (match.roundIndex < match.totalRounds) { startRound(match.roundIndex); return; }
+    match.finished = true;
+    running = false;
+    match.pool.dispose();
+    $('btnPause').disabled = true;
+    $('btnSkip').disabled = true;
+    const top = (score) => {
+      const best = Math.max(...match.players.map(p => score[p.id]));
+      return { best, list: match.players.filter(p => score[p.id] === best) };
+    };
+    const w = top(match.wins), k = top(match.kills);
+    log(w.list.length === 1 ? '比赛结束，冠军：' + w.list[0].name + '（' + w.best + ' 胜）' : '比赛结束，并列第一：' + w.list.map(p => p.name).join('、'));
+    if (k.best > 0) log('击杀最多：' + k.list.map(p => p.name).join('、') + '（' + k.best + ' 次）');
+    fx.setBanner(w.list.length === 1 ? [{ text: '冠军' }, tag(w.list[0].id)] : [{ text: '比赛结束 · 并列第一' }]);
   }
 
   function skipRound() {
-    if (!match || match.finished) return;
-    if (!match.round.over) {
-      match.round.over = true;
-      match.draws++;
-      log('第 ' + (match.roundIndex + 1) + ' 局：手动跳过，记平局');
-    }
-    match.pauseUntil = 0;
+    const v = view;
+    if (!match || match.finished || !v || v.loading) return;
+    if (v.ended) { if (!v.advancing) nextRound(); return; } // 已经打完在停顿，直接进下一局
+    v.round.over = true;
+    v.events.length = 0; // 模拟已经算出来但画面还没播到的事不算数
+    v.decisiveAt = null;
+    v.ended = true; v.endedClock = playClock; v.slowEnd = false; v.slow = false;
+    match.draws++;
+    log('第 ' + (match.roundIndex + 1) + ' 局：手动跳过，记平局');
+    fx.setBanner([{ text: '本局跳过 · 记平局' }]);
   }
 
   // ---------- 显示 ----------
   function statusText() {
     if (!match) return null;
     if (match.finished) return '比赛结束';
-    const r = match.round;
-    const head = '第 ' + (match.roundIndex + 1) + ' / ' + match.totalRounds + ' 局 · ' + (r.tick / RULES.fps).toFixed(1) + 's';
-    if (r.over) return head + ' · 本局结束，马上下一局';
-    return head + (running ? '' : ' · 已暂停');
+    const v = view;
+    const head = '第 ' + (match.roundIndex + 1) + ' / ' + match.totalRounds + ' 局 · ' + (Math.floor(v.dispT) / RULES.fps).toFixed(1) + 's';
+    if (v.ended) return head + ' · 本局结束，马上下一局';
+    return head + (running ? (v.slow ? ' · 慢放' : '') : ' · 已暂停');
   }
 
-  function renderScores() {
-    const box = $('scores');
-    const table = document.createElement('table');
-    table.className = 'score-table';
-    table.innerHTML = '<thead><tr><th class="l">#</th><th class="l">选手</th><th>胜</th><th>击杀</th><th>自杀</th><th title="decide 平均耗时 / 最慢一帧">耗时 ms</th><th>报错</th></tr></thead>';
-    const tb = document.createElement('tbody');
-    table.appendChild(tb);
-    const cell = (tr, cls, text) => { const td = document.createElement('td'); td.className = cls; td.textContent = text; tr.appendChild(td); return td; };
+  const cell = (tr, cls, text) => { const td = document.createElement('td'); td.className = cls; td.textContent = text; tr.appendChild(td); return td; };
 
+  function whoCell(tr, name, color, flagText) {
+    const who = cell(tr, 'who l', name);
+    who.title = name;
+    if (flagText) {
+      const f = document.createElement('span');
+      f.className = 'flag'; f.textContent = '!'; f.title = flagText;
+      who.prepend(f);
+    }
+    const dot = document.createElement('span');
+    dot.className = 'dot'; dot.style.background = color;
+    who.prepend(dot);
+    return who;
+  }
+
+  // rows: [{ name, color, value, unit, dead, lead, flag }]
+  function rankList(title, rows) {
+    const col = document.createElement('div');
+    const head = document.createElement('div');
+    head.className = 'rank-title'; head.textContent = title;
+    const table = document.createElement('table');
+    table.className = 'score-table rank-table';
+    const tb = document.createElement('tbody');
+    rows.forEach((row, n) => {
+      const tr = document.createElement('tr');
+      if (row.dead) tr.classList.add('dead');
+      if (row.lead) tr.classList.add('lead');
+      cell(tr, 'rank l', n + 1);
+      whoCell(tr, row.name, row.color, row.flag);
+      const num = cell(tr, 'num', row.value);
+      if (row.unit) { const u = document.createElement('small'); u.textContent = row.unit; num.appendChild(u); }
+      tb.appendChild(tr);
+    });
+    table.appendChild(tb);
+    col.append(head, table);
+    return col;
+  }
+
+  let lastBoardSig = '';
+  function renderScores() {
+    let winRows, killRows;
     if (!match) {
       // 还没开赛：列出已勾选的选手，数据先空着
-      enabledSlots().forEach(({ s, i }, n) => {
-        const tr = document.createElement('tr');
-        cell(tr, 'rank l', n + 1);
-        const who = cell(tr, 'who l', (s.name || '选手 ' + (i + 1)).trim());
-        who.insertAdjacentHTML('afterbegin', '<span class="dot" style="background:' + s.color + '"></span>');
-        ['win', '', '', 'meta', 'meta'].forEach(c => cell(tr, c, '–'));
-        tb.appendChild(tr);
-      });
+      winRows = killRows = enabledSlots().map(({ s, i }) => ({ name: (s.name || '选手 ' + (i + 1)).trim(), color: s.color, value: '–' }));
       $('boardInfo').textContent = '开赛后实时更新';
     } else {
-      const alive = new Set(match.round.tanks.filter(t => t.alive).map(t => t.id));
-      const sorted = match.players.slice().sort((a, b) =>
-        match.wins[b.id] - match.wins[a.id] || match.kills[b.id] - match.kills[a.id] || match.selfKills[a.id] - match.selfKills[b.id]);
-      const best = match.wins[sorted[0].id];
-      sorted.forEach((p, n) => {
-        const st = p.stats;
-        const tr = document.createElement('tr');
-        if (!alive.has(p.id) && !match.finished) tr.classList.add('dead');
-        if (best > 0 && match.wins[p.id] === best) tr.classList.add('lead');
-        cell(tr, 'rank l', n + 1);
-        const who = cell(tr, 'who l', p.name);
-        who.title = p.name;
-        const dot = document.createElement('span');
-        dot.className = 'dot'; dot.style.background = p.color;
-        who.prepend(dot);
-        cell(tr, 'win', match.wins[p.id]);
-        cell(tr, '', match.kills[p.id]);
-        cell(tr, '', match.selfKills[p.id]);
-        cell(tr, 'meta', (st.calls ? (st.totalMs / st.calls).toFixed(2) : '0') + ' / ' + st.maxMs.toFixed(1));
-        const errTd = cell(tr, 'meta', st.errors);
-        if (st.errors) errTd.style.color = '#b3261e';
-        tb.appendChild(tr);
-        if (st.lastError) {
-          const er = document.createElement('tr');
-          const td = cell(er, 'errline', '最近报错：' + st.lastError);
-          td.colSpan = 7;
-          tb.appendChild(er);
-        }
-      });
-      $('boardInfo').textContent = '已赛 ' + Math.min(match.totalRounds, match.roundIndex + (match.round.over ? 1 : 0)) + ' / ' + match.totalRounds + ' 局' +
+      const v = view;
+      const cur = frameAt(v, Math.floor(v.dispT)) || v.frames[v.frames.length - 1];
+      const dead = new Set(v.round.tanks.filter((t, i) => !cur.tanks[i].alive).map(t => t.id));
+      const { wins, kills, selfKills } = match;
+      const flagOf = p => {
+        const st = p.stats, bits = [];
+        if (p.disqualified) bits.push('已取消资格');
+        if (st.timeouts) bits.push('超时 ' + st.timeouts + ' 次');
+        if (st.errors) bits.push('报错 ' + st.errors + ' 次');
+        return bits.length ? bits.join('，') + '。详情看「数据」' : '';
+      };
+      const rowsBy = (score, cmp, unit) => {
+        const sorted = match.players.slice().sort(cmp);
+        const best = score[sorted[0].id];
+        return sorted.map(p => ({
+          name: p.name, color: p.color, value: score[p.id], unit,
+          dead: p.disqualified || (dead.has(p.id) && !match.finished),
+          lead: best > 0 && score[p.id] === best, flag: flagOf(p),
+        }));
+      };
+      // 胜场榜：胜场多的在前，再比击杀，再比谁自杀少。击杀榜：击杀多的在前，再比自杀少，再比胜场
+      winRows = rowsBy(wins, (a, b) => wins[b.id] - wins[a.id] || kills[b.id] - kills[a.id] || selfKills[a.id] - selfKills[b.id], '胜');
+      killRows = rowsBy(kills, (a, b) => kills[b.id] - kills[a.id] || selfKills[a.id] - selfKills[b.id] || wins[b.id] - wins[a.id], '');
+      $('boardInfo').textContent = '已赛 ' + Math.min(match.totalRounds, match.roundIndex + (v.ended ? 1 : 0)) + ' / ' + match.totalRounds + ' 局' +
         (match.draws ? ' · 平局 ' + match.draws : '');
+    }
+    // 内容没变就不重画，不然鼠标悬停的提示还没出来元素就被换掉了
+    const sig = JSON.stringify([winRows, killRows]);
+    if (sig === lastBoardSig) return;
+    lastBoardSig = sig;
+    $('scores').replaceChildren(rankList('胜场榜', winRows), rankList('击杀榜', killRows));
+  }
+
+  // 「数据」标签页：每个选手的完整数字
+  function renderStats() {
+    const box = $('stats');
+    if (!match) { box.innerHTML = '<div class="hint">比赛开始后这里显示每个选手的胜场、击杀、自杀、运行耗时、报错和超时次数</div>'; return; }
+    const table = document.createElement('table');
+    table.className = 'score-table';
+    table.innerHTML = '<thead><tr><th class="l">选手</th><th>胜</th><th>击杀</th><th>自杀</th><th title="decide 平均耗时 / 最慢一帧">耗时 ms</th><th>报错</th><th>超时</th></tr></thead>';
+    const tb = document.createElement('tbody');
+    table.appendChild(tb);
+    for (const p of match.players) {
+      const st = p.stats;
+      const tr = document.createElement('tr');
+      if (p.disqualified) tr.classList.add('dead');
+      whoCell(tr, p.name, p.color, '');
+      cell(tr, '', match.wins[p.id]);
+      cell(tr, '', match.kills[p.id]);
+      cell(tr, '', match.selfKills[p.id]);
+      cell(tr, 'meta', (st.calls ? (st.totalMs / st.calls).toFixed(2) : '0') + ' / ' + st.maxMs.toFixed(1));
+      const errTd = cell(tr, 'meta', st.errors);
+      if (st.errors) errTd.style.color = '#b3261e';
+      const toTd = cell(tr, 'meta', st.timeouts);
+      if (st.timeouts) toTd.style.color = '#b3261e';
+      tb.appendChild(tr);
+      if (st.lastError) {
+        const er = document.createElement('tr');
+        const td = cell(er, 'errline', '最近报错：' + st.lastError);
+        td.colSpan = 7;
+        tb.appendChild(er);
+      }
     }
     box.replaceChildren(table);
   }
 
-  let lastHud = 0;
-  // 速度小于 1 时几帧画面才推进一步模拟，blend 是两步之间的插值位置
-  let stepAcc = 0, blend = 1;
+  function sceneOf(v) {
+    const r = v.round;
+    const i = Math.max(v.base, Math.min(Math.floor(v.dispT), v.base + v.frames.length - 1));
+    return {
+      cols: r.cols, rows: r.rows, walls: r.walls, tanks: r.tanks,
+      a: frameAt(v, i), b: frameAt(v, i + 1), k: v.dispT - i,
+      frameAt: tick => frameAt(v, tick), hits: v.hits.get(i), lethal: v.lethal,
+      fx, pxScale: cssW ? W / cssW : 1,
+    };
+  }
+
+  let lastHud = 0, lastNow = 0;
   function frame(now) {
-    if (match && running && !match.finished) {
-      const r = match.round;
-      if (r.over) {
-        if (!match.pauseUntil) match.pauseUntil = now + 1500;
-        else if (now >= match.pauseUntil) { match.pauseUntil = 0; nextRound(); }
-      } else {
-        const n = Number($('speed').value) || 1;
-        stepAcc += n;
-        while (stepAcc >= 1 && !r.over) {
-          stepRound(r);
-          drainEvents();
-          stepAcc -= 1;
-        }
-        if (n >= 1 || r.over) { stepAcc = 0; blend = 1; }
-        else blend = stepAcc;
-      }
+    const dt = Math.min(50, Math.max(0, now - (lastNow || now)));
+    lastNow = now;
+    if (match && view) {
+      const playing = running && !match.finished;
+      if (playing) { stepDisplay(view, dt); pump(); }
+      // 暂停时特效也停住；比赛打完后让剩下的提示自己淡出
+      fx.advance(playing || match.finished ? dt : 0, view.slow ? SLOW_FX : 1, playing && view.slow);
     }
-    const shown = match ? match.round : preview;
-    fitCanvas(shown);
-    if (shown) drawRound(ctx, shown, MARGIN, blend);
-    else { ctx.fillStyle = '#f4f3ee'; ctx.fillRect(0, 0, W, H); }
+    const v = match ? view : null;
+    fitCanvas(v ? v.round : preview && preview.round);
+    if (v) drawScene(ctx, sceneOf(v), MARGIN);
+    else if (preview) {
+      const r = preview.round;
+      drawScene(ctx, { cols: r.cols, rows: r.rows, walls: r.walls, tanks: r.tanks, a: preview.snap, pxScale: cssW ? W / cssW : 1 }, MARGIN);
+    } else { ctx.fillStyle = '#f4f3ee'; ctx.fillRect(0, 0, W, H); }
 
     if (now - lastHud > 150) {
       lastHud = now;
       const s = statusText();
       if (s !== null) $('status').textContent = s;
       renderScores();
+      renderStats();
     }
     requestAnimationFrame(frame);
   }
@@ -525,6 +750,7 @@
   // ---------- 提示词 ----------
   function buildPrompt() {
     const R = RULES;
+    const secs = BOT_LIMITS.decideMs / 1000;
     return [
       '你在参加一个 2D 俯视角迷宫坦克对战，对手是其他 AI 写的坦克。请用 JavaScript 写出你的坦克 AI，只输出代码，不要解释。',
       '',
@@ -535,6 +761,7 @@
       '- fire：true 表示尝试开火',
       '可以在 decide 外面定义辅助函数和变量。只能用纯 JavaScript，不能用 DOM、网络、import/export、Worker。',
       '单帧计算要快，尽量控制在 1ms 以内。抛异常或返回非法值时，这一帧坦克原地不动。',
+      '你的代码在独立线程里运行。单帧运行超过 ' + secs + ' 秒（比如死循环）会被强制中止，你的坦克本局直接出局；一场比赛里累计 ' + BOT_LIMITS.maxTimeouts + ' 次会被取消资格。',
       '',
       '【坐标】',
       '原点在左上角，x 向右，y 向下，单位像素。地图由边长 ' + R.cellSize + ' 的格子组成，尺寸随参赛人数变化（2 到 4 人时 9 列 × 6 行，最多 ' + mapSizeFor(MAX_PLAYERS).cols + ' × ' + mapSizeFor(MAX_PLAYERS).rows + '），不要写死，从 state.maze 读取。',
@@ -559,9 +786,10 @@
       '- 子弹从坦克中心射出，半径 ' + R.bulletRadius + '，速度 ' + R.bulletSpeed + ' 像素/帧，碰墙反弹（撞横墙 vy 取反，撞竖墙 vx 取反，正撞墙角则原路弹回），存活 ' + R.bulletLife + ' 帧',
       '- 开火冷却 ' + R.fireCooldown + ' 帧，每辆坦克场上最多同时存在 ' + R.maxBullets + ' 颗自己的子弹',
       '- 任何子弹碰到坦克都会摧毁它，包括自己的子弹（发射后前 ' + R.ownBulletGrace + ' 帧对自己无效）',
-      '- 每局迷宫随机生成，出生点随机，最后存活的坦克获胜；多局累计胜场',
+      '- 每局迷宫随机生成，出生点随机，最后存活的坦克获胜',
+      '- 多局累计两个排名：胜场榜（赢下的局数）和击杀榜（击毁其他坦克的次数，被自己的子弹打死不算）',
       '',
-      '目标：赢下尽可能多的局。可以考虑寻路、瞄准、利用反弹、躲避子弹、避免被自己的子弹打死。',
+      '目标：赢下尽可能多的局，同时尽量多击毁对手。可以考虑寻路、瞄准、利用反弹、躲避子弹、避免被自己的子弹打死。',
     ].join('\n');
   }
 

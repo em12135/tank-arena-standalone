@@ -1,4 +1,4 @@
-// 迷宫坦克对战引擎：迷宫生成、移动碰撞、子弹反弹、调用 bot、绘制
+// 迷宫坦克对战引擎：迷宫生成、移动碰撞、子弹反弹、调用 bot。画面在 render.js，选手线程在 runner.js
 (function (global) {
   'use strict';
 
@@ -184,7 +184,7 @@
       maze: { cols, rows, cellSize: R.cellSize, cells: JSON.parse(JSON.stringify(cells)) },
       rules: { ...R, cols, rows, maxTicks, width: cols * R.cellSize, height: rows * R.cellSize },
     });
-    return { seed, tick: 0, maxTicks, cols, rows, cells, walls, tanks, bullets: [], events: [], over: false, winnerId: null, shared };
+    return { seed, tick: 0, maxTicks, cols, rows, cells, walls, tanks, bullets: [], nextBulletId: 1, events: [], over: false, winnerId: null, shared };
   }
 
   function buildState(round, me) {
@@ -235,19 +235,70 @@
     return { move: toUnit(a.move), turn: toUnit(a.turn), fire: !!a.fire };
   }
 
+  // ---- 选手线程用：把一帧的动态数据压成一个 Float64Array，线程里再还原成 state ----
+  // 布局：seq, tick, 坦克数, [id, x, y, angle, cooldown]..., 子弹数, [x, y, vx, vy, ownerId, age]...
+  function packTick(round, alive, seq) {
+    const nb = round.bullets.length;
+    const f = new Float64Array(4 + alive.length * 5 + nb * 6);
+    let o = 0;
+    f[o++] = seq; f[o++] = round.tick; f[o++] = alive.length;
+    for (const t of alive) { f[o++] = t.id; f[o++] = t.x; f[o++] = t.y; f[o++] = t.angle; f[o++] = t.cooldown; }
+    f[o++] = nb;
+    for (const b of round.bullets) { f[o++] = b.x; f[o++] = b.y; f[o++] = b.vx; f[o++] = b.vy; f[o++] = b.ownerId; f[o++] = b.age; }
+    return f;
+  }
+
+  // 结果要和 buildState 完全一样（字段、顺序、数值）。这个函数会被原样拷进选手线程，不能引用外面的变量
+  // c: { meId, names: { id: name }, shared: { walls, maze, rules }, memory }
+  function unpackState(f, c) {
+    const rules = c.shared.rules;
+    let o = 1;
+    const tick = f[o++], nt = f[o++];
+    let me = null;
+    const enemies = [];
+    for (let i = 0; i < nt; i++, o += 5) {
+      const id = f[o];
+      if (id === c.meId) me = { id, name: c.names[id], x: f[o + 1], y: f[o + 2], angle: f[o + 3], cooldown: f[o + 4], bulletsLeft: 0 };
+      else enemies.push({ id, name: c.names[id], x: f[o + 1], y: f[o + 2], angle: f[o + 3] });
+    }
+    const nb = f[o++];
+    const bullets = [];
+    let own = 0;
+    for (let i = 0; i < nb; i++, o += 6) {
+      const ownerId = f[o + 4], age = f[o + 5];
+      if (ownerId === c.meId) own++;
+      bullets.push({ x: f[o], y: f[o + 1], vx: f[o + 2], vy: f[o + 3], ownerId, age, ttl: rules.bulletLife - age });
+    }
+    me.bulletsLeft = rules.maxBullets - own;
+    return {
+      tick, maxTicks: rules.maxTicks, me, enemies, bullets,
+      walls: c.shared.walls, maze: c.shared.maze, rules, memory: c.memory,
+    };
+  }
+
+  // 在主线程里同步跑一步（不支持独立线程时的后备方式，也方便脱离页面测试）
   function stepRound(round) {
     if (round.over) return;
-    const R = RULES;
     const alive = round.tanks.filter(t => t.alive);
-
-    // 留一份上一步的位置，慢放时画面在两步之间插值
-    for (const t of round.tanks) { t.px = t.x; t.py = t.y; t.pa = t.angle; }
-    for (const b of round.bullets) { b.px = b.x; b.py = b.y; }
-
     // 所有 bot 基于同一帧快照决策，没有先后手
     const actions = alive.map(t => callBot(round, t));
+    advanceRound(round, alive, actions);
+  }
+
+  // 选手超时等情况：坦克直接出局，不算任何人的击杀。在这一步 advanceRound 之前调用
+  function forfeitTank(round, tank, reason) {
+    if (round.over || !tank.alive) return;
+    tank.alive = false;
+    round.events.push({ type: 'forfeit', tick: round.tick, victimId: tank.id, reason });
+  }
+
+  // alive：这一步开始时存活的坦克；actions：和 alive 一一对应的 { move, turn, fire }
+  function advanceRound(round, alive, actions) {
+    if (round.over) return;
+    const R = RULES;
 
     alive.forEach((t, i) => {
+      if (!t.alive) return; // 这一步刚被判出局
       const a = actions[i];
       if (t.cooldown > 0) t.cooldown--;
       t.angle = normAngle(t.angle + a.turn * R.turnSpeed);
@@ -262,6 +313,7 @@
         if (own < R.maxBullets) {
           // 从坦克中心发射，贴墙开火也不会穿墙
           round.bullets.push({
+            id: round.nextBulletId++,
             x: t.x, y: t.y,
             vx: Math.cos(t.angle) * R.bulletSpeed, vy: Math.sin(t.angle) * R.bulletSpeed,
             ownerId: t.id, age: 0,
@@ -273,7 +325,9 @@
 
     // 坦克之间互相推开
     for (let i = 0; i < alive.length; i++) {
+      if (!alive[i].alive) continue;
       for (let j = i + 1; j < alive.length; j++) {
+        if (!alive[j].alive) continue;
         const a = alive[i], b = alive[j];
         const dx = b.x - a.x, dy = b.y - a.y;
         const d = Math.hypot(dx, dy) || 0.001;
@@ -310,7 +364,8 @@
           if (t.id === b.ownerId && b.age <= R.ownBulletGrace) continue;
           if (Math.hypot(t.x - b.x, t.y - b.y) < R.tankRadius + R.bulletRadius) {
             t.alive = false;
-            round.events.push({ type: 'kill', tick: round.tick, killerId: b.ownerId, victimId: t.id });
+            // bulletId、x、y 只给画面用（子弹飞到哪里打中的）
+            round.events.push({ type: 'kill', tick: round.tick, killerId: b.ownerId, victimId: t.id, bulletId: b.id, x: b.x, y: b.y });
             gone = true;
             break;
           }
@@ -332,6 +387,15 @@
     }
   }
 
+  // 画面用的一帧快照，和模拟用的对象分开，画面可以比模拟慢几步
+  function snapshot(round) {
+    return {
+      tick: round.tick,
+      tanks: round.tanks.map(t => ({ x: t.x, y: t.y, angle: t.angle, alive: t.alive })),
+      bullets: round.bullets.map(b => ({ id: b.id, x: b.x, y: b.y, ownerId: b.ownerId })),
+    };
+  }
+
   // 兼容模型常见的输出习惯：带 markdown 围栏、带 export
   function compileBot(code) {
     const cleaned = String(code)
@@ -344,80 +408,8 @@
     return fn;
   }
 
-  function shade(hex, amt) {
-    const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
-    if (!m) return hex;
-    const n = parseInt(m[1], 16);
-    const f = v => Math.round(amt < 0 ? v * (1 + amt) : v + (255 - v) * amt);
-    const r = f(n >> 16), g = f((n >> 8) & 255), b = f(n & 255);
-    return 'rgb(' + r + ',' + g + ',' + b + ')';
-  }
-
-  function mix(prev, cur, k) {
-    return prev === undefined ? cur : prev + (cur - prev) * k;
-  }
-
-  function drawTank(ctx, t, k) {
-    const x = mix(t.px, t.x, k), y = mix(t.py, t.y, k);
-    const angle = t.pa === undefined ? t.angle : t.pa + normAngle(t.angle - t.pa) * k;
-    ctx.save();
-    ctx.globalAlpha = t.alive ? 1 : 0.2;
-    ctx.translate(x, y);
-    ctx.rotate(angle);
-    ctx.fillStyle = shade(t.color, -0.4);
-    ctx.fillRect(-12, -11, 24, 5);
-    ctx.fillRect(-12, 6, 24, 5);
-    ctx.fillStyle = t.color;
-    ctx.fillRect(-11, -7, 22, 14);
-    ctx.fillStyle = shade(t.color, -0.25);
-    ctx.fillRect(0, -2.5, 19, 5);
-    ctx.beginPath();
-    ctx.arc(0, 0, 6, 0, Math.PI * 2);
-    ctx.fillStyle = shade(t.color, 0.15);
-    ctx.fill();
-    ctx.strokeStyle = shade(t.color, -0.4);
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.save();
-    ctx.globalAlpha = t.alive ? 0.9 : 0.3;
-    ctx.fillStyle = '#222';
-    ctx.font = '12px "Segoe UI", "Microsoft YaHei", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(t.name, x, y - 19);
-    ctx.restore();
-  }
-
-  // k：0 到 1，画在上一步和当前步之间的哪个位置，不传就画当前步
-  function drawRound(ctx, round, margin, k) {
-    if (k === undefined) k = 1;
-    const R = { ...RULES, cols: round.cols, rows: round.rows };
-    const W = R.cols * R.cellSize, H = R.rows * R.cellSize;
-    ctx.save();
-    ctx.fillStyle = '#f4f3ee';
-    ctx.fillRect(0, 0, W + margin * 2, H + margin * 2);
-    ctx.translate(margin, margin);
-
-    ctx.strokeStyle = 'rgba(0,0,0,0.04)';
-    ctx.lineWidth = 1;
-    for (let c = 1; c < R.cols; c++) { ctx.beginPath(); ctx.moveTo(c * R.cellSize, 0); ctx.lineTo(c * R.cellSize, H); ctx.stroke(); }
-    for (let r = 1; r < R.rows; r++) { ctx.beginPath(); ctx.moveTo(0, r * R.cellSize); ctx.lineTo(W, r * R.cellSize); ctx.stroke(); }
-
-    ctx.fillStyle = '#34342f';
-    for (const w of round.walls) ctx.fillRect(w.x, w.y, w.w, w.h);
-
-    for (const t of round.tanks) if (!t.alive) drawTank(ctx, t, k);
-    for (const t of round.tanks) if (t.alive) drawTank(ctx, t, k);
-
-    ctx.fillStyle = '#1d1d1b';
-    for (const b of round.bullets) {
-      ctx.beginPath();
-      ctx.arc(mix(b.px, b.x, k), mix(b.py, b.y, k), R.bulletRadius, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
-
-  global.TankArena = { RULES, MAX_PLAYERS, mapSizeFor, compileBot, createRound, stepRound, drawRound };
+  global.TankArena = {
+    RULES, MAX_PLAYERS, mapSizeFor, compileBot, createRound, stepRound, advanceRound, forfeitTank,
+    snapshot, packTick, unpackState, buildState, callBot, deepFreeze, toUnit, normAngle,
+  };
 })(typeof window !== 'undefined' ? window : globalThis);
