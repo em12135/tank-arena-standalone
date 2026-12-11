@@ -5,99 +5,147 @@
 <title>迷宫坦克 · 模型对战场</title>
 <style>
   * { box-sizing: border-box; }
+  html, body { height: 100%; }
   body {
-    margin: 0; padding: 16px 20px 40px;
+    margin: 0; padding: 10px 14px 12px;
+    display: flex; flex-direction: column; gap: 10px;
+    height: 100vh; overflow: hidden;
     font: 14px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
     background: #e9e8e2; color: #222;
   }
-  h1 { font-size: 20px; margin: 0 0 12px; }
-  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 440px); gap: 20px; align-items: start; }
-  .panel { background: #fff; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
-  /* 尽量占满左栏，但整张图要留在一屏之内，--ar 是宽高比，由脚本设置 */
-  canvas { display: block; width: min(100%, max(360px, calc((100vh - 200px) * var(--ar, 1.45)))); height: auto; margin: 0 auto; border-radius: 6px; }
-  .controls { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 10px; }
-  .controls label { display: flex; align-items: center; gap: 4px; }
-  input[type=number] { width: 80px; }
-  button { padding: 5px 12px; border: 1px solid #bbb; border-radius: 5px; background: #f7f7f5; cursor: pointer; font: inherit; }
+  /* ---- 顶栏：标题 + 控制 + 状态，一行放下 ---- */
+  .topbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+  h1 { font-size: 18px; margin: 0; white-space: nowrap; }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+  .controls label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  input[type=number] { width: 70px; }
+  button { padding: 4px 12px; border: 1px solid #bbb; border-radius: 5px; background: #f7f7f5; cursor: pointer; font: inherit; }
   button.primary { background: #2f6f3e; border-color: #2f6f3e; color: #fff; }
   button:disabled { opacity: .5; cursor: default; }
-  #status { margin-top: 8px; font-weight: 600; min-height: 21px; }
-  .score { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid #eee; }
-  .score:last-child { border-bottom: none; }
-  .dot { width: 12px; height: 12px; border-radius: 3px; flex: none; }
-  .score .name { font-weight: 600; min-width: 90px; }
-  .score .meta { color: #666; font-size: 12px; }
-  .score .err { color: #b3261e; font-size: 12px; word-break: break-all; }
-  #log { margin: 0; padding-left: 18px; max-height: 220px; overflow: auto; font-size: 13px; color: #444; }
+  #status { margin-left: auto; font-weight: 600; font-size: 15px; white-space: nowrap; padding: 3px 12px; border-radius: 5px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  #status:empty { display: none; }
+
+  /* ---- 主体：左边战场，右边侧栏，整页一屏 ---- */
+  .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(380px, 30vw, 520px); gap: 12px; }
+  .panel { background: #fff; border-radius: 8px; padding: 10px 12px; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  /* 战场底色和画布一致，画布按可用宽高等比缩放，不留白边 */
+  .arena { min-width: 0; min-height: 0; padding: 6px; background: #f4f3ee; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  canvas { display: block; }
+  .side { min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+
+  /* 积分榜 */
+  .board { flex: none; max-height: 55%; display: flex; flex-direction: column; }
+  .board-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+  .board-head .hint { margin-left: auto; }
+  #scores { overflow: auto; min-height: 0; }
+  table.score-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .score-table th { white-space: nowrap; font-weight: 600; color: #666; font-size: 12px; text-align: right; padding: 3px 4px; border-bottom: 1px solid #e3e3e0; position: sticky; top: 0; background: #fff; }
+  .score-table td { text-align: right; padding: 3px 4px; border-bottom: 1px solid #f0f0ed; white-space: nowrap; }
+  .score-table th.l, .score-table td.l { text-align: left; }
+  .score-table td.rank { color: #888; width: 22px; }
+  .score-table td.who { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+  .score-table td.win { font-size: 15px; font-weight: 700; }
+  .score-table td.meta { color: #777; font-size: 12px; }
+  .score-table tr.dead td.who { color: #999; text-decoration: line-through; }
+  .score-table tr.lead td { background: #f3f8f1; }
+  .score-table td.errline { text-align: left; white-space: normal; color: #b3261e; font-size: 12px; word-break: break-all; padding-top: 0; }
+  .dot { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+
+  /* 标签页：参赛选手 / 战报 / 提示词 */
+  .tabs-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-top: 6px; }
+  .tabs { flex: none; display: flex; gap: 4px; border-bottom: 1px solid #e3e3e0; margin-bottom: 8px; }
+  .tabs button { border: none; background: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 10px; color: #666; }
+  .tabs button.active { color: #222; font-weight: 600; border-bottom-color: #2f6f3e; }
+  .pane { flex: 1; min-height: 0; overflow: auto; }
+  .pane[hidden] { display: none; }
+
+  #log { margin: 0; padding-left: 22px; font-size: 13px; color: #444; }
   .slot { border: 1px solid #ddd; border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; }
   .slot.off { opacity: .55; }
   .slot-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
-  .slot-head input[type=text] { width: 120px; }
+  .slot-head input[type=text] { width: 110px; }
   .slot-head input[type=color] { width: 32px; height: 24px; padding: 0; border: none; background: none; }
   textarea { width: 100%; font: 12px/1.45 Consolas, "Courier New", monospace; border: 1px solid #ccc; border-radius: 4px; padding: 6px; resize: vertical; }
   .slot-head .del { margin-left: auto; padding: 2px 8px; color: #8a2a22; }
-  .slots-foot { display: flex; align-items: center; gap: 10px; }
-  .slot textarea { height: 170px; }
+  .slots-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; position: sticky; bottom: 0; background: #fff; padding: 6px 0 2px; }
+  .slot textarea { height: 150px; }
   .slot .err { color: #b3261e; font-size: 12px; margin-top: 4px; white-space: pre-wrap; }
-  #prompt { height: 300px; }
+  .pane-prompt { display: flex; flex-direction: column; gap: 6px; }
+  #prompt { flex: 1; min-height: 200px; resize: none; }
   .hint { color: #666; font-size: 12px; }
-  @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
+
+  /* 窗口太窄或太矮时退回上下排列，整页滚动 */
+  @media (max-width: 960px), (max-height: 520px) {
+    body { height: auto; overflow: auto; }
+    .layout { grid-template-columns: 1fr; }
+    .arena { height: 70vh; min-height: 320px; }
+    .board { max-height: none; }
+    .tabs-panel { height: 640px; flex: none; }
+    #status { margin-left: 0; }
+  }
 </style>
 </head>
 <body>
-<h1>迷宫坦克 · 模型对战场</h1>
-<div class="layout">
-  <div>
-    <div class="panel">
-      <canvas id="cv"></canvas>
-      <div class="controls">
-        <button id="btnStart" class="primary">开始比赛</button>
-        <button id="btnPause" disabled>暂停</button>
-        <button id="btnSkip" disabled>跳过本局</button>
-        <label>速度
-          <select id="speed">
-            <option value="0.25">0.25x</option>
-            <option value="0.5" selected>0.5x</option>
-            <option value="1">1x</option>
-            <option value="2">2x</option>
-            <option value="4">4x</option>
-            <option value="8">8x</option>
-            <option value="16">16x</option>
-          </select>
-        </label>
-        <label>局数 <input id="rounds" type="number" min="1" max="999" value="10"></label>
-        <label>种子 <input id="seed" type="number" value="2026"></label>
-      </div>
-      <div id="status"></div>
-    </div>
-    <div class="panel">
+<header class="topbar">
+  <h1>迷宫坦克 · 模型对战场</h1>
+  <div class="controls">
+    <button id="btnStart" class="primary">开始比赛</button>
+    <button id="btnPause" disabled>暂停</button>
+    <button id="btnSkip" disabled>跳过本局</button>
+    <label>速度
+      <select id="speed">
+        <option value="0.25">0.25x</option>
+        <option value="0.5" selected>0.5x</option>
+        <option value="1">1x</option>
+        <option value="2">2x</option>
+        <option value="4">4x</option>
+        <option value="8">8x</option>
+        <option value="16">16x</option>
+      </select>
+    </label>
+    <label>局数 <input id="rounds" type="number" min="1" max="999" value="10"></label>
+    <label>种子 <input id="seed" type="number" value="2026"></label>
+  </div>
+  <div id="status"></div>
+</header>
+
+<main class="layout">
+  <section class="panel arena" id="arena">
+    <canvas id="cv"></canvas>
+  </section>
+
+  <aside class="side">
+    <div class="panel board">
+      <div class="board-head"><strong>积分榜</strong><span class="hint" id="boardInfo"></span></div>
       <div id="scores"></div>
     </div>
-    <div class="panel">
-      <strong>战报</strong>
-      <ol id="log" reversed></ol>
-    </div>
-  </div>
 
-  <div>
-    <div class="panel">
-      <strong>参赛选手</strong>
-      <div class="hint">勾选的选手参赛（2 到 12 个），人越多地图越大。把各模型写的代码贴进去；代码在本页主线程执行，死循环会卡死页面，贴之前扫一眼。内容会自动存到浏览器本地。</div>
-      <div id="slots" style="margin-top:8px"></div>
-      <div class="slots-foot">
-        <button id="btnAdd">+ 添加选手</button>
-        <span class="hint" id="slotCount"></span>
+    <div class="panel tabs-panel">
+      <div class="tabs" role="tablist">
+        <button data-tab="slots" class="active">参赛选手 <span class="hint" id="tabSlotCount"></span></button>
+        <button data-tab="log">战报</button>
+        <button data-tab="prompt">提示词</button>
+      </div>
+      <div class="pane" data-pane="slots">
+        <div class="hint">勾选的选手参赛（2 到 12 个），人越多地图越大。把各模型写的代码贴进去；代码在本页主线程执行，死循环会卡死页面，贴之前扫一眼。内容会自动存到浏览器本地。</div>
+        <div id="slots" style="margin-top:8px"></div>
+        <div class="slots-foot">
+          <button id="btnAdd">+ 添加选手</button>
+          <span class="hint" id="slotCount"></span>
+        </div>
+      </div>
+      <div class="pane" data-pane="log" hidden>
+        <ol id="log" reversed></ol>
+        <div class="hint" id="logEmpty">比赛开始后这里显示击杀和每局结果</div>
+      </div>
+      <div class="pane pane-prompt" data-pane="prompt" hidden>
+        <div class="hint">发给每个模型的同一份提示词，模型返回的代码贴到「参赛选手」里。</div>
+        <textarea id="prompt" readonly></textarea>
+        <div><button id="btnCopy">复制提示词</button></div>
       </div>
     </div>
-    <div class="panel">
-      <details>
-        <summary><strong>发给模型的提示词</strong>（每个模型用同一份）</summary>
-        <textarea id="prompt" readonly></textarea>
-        <button id="btnCopy" style="margin-top:6px">复制提示词</button>
-      </details>
-    </div>
-  </div>
-</div>
+  </aside>
+</main>
 
 <script src="engine.js"></script>
 <script src="bots.js"></script>
@@ -115,23 +163,32 @@
   ];
 
   const $ = id => document.getElementById(id);
-  const cv = $('cv'), ctx = cv.getContext('2d');
-  let W = 0, H = 0, bufW = 0, bufH = 0;
+  const cv = $('cv'), ctx = cv.getContext('2d'), arena = $('arena');
+  let W = 0, H = 0, bufW = 0, bufH = 0, cssW = 0, cssH = 0;
 
   function fitCanvas(round) {
-    const w = (round ? round.cols : 9) * RULES.cellSize + MARGIN * 2;
-    const h = (round ? round.rows : 6) * RULES.cellSize + MARGIN * 2;
-    if (w !== W || h !== H) {
-      W = w; H = h;
-      cv.style.aspectRatio = W + ' / ' + H;
-      cv.style.setProperty('--ar', W / H);
-    }
+    W = (round ? round.cols : 9) * RULES.cellSize + MARGIN * 2;
+    H = (round ? round.rows : 6) * RULES.cellSize + MARGIN * 2;
+    // 在战场区域里按宽高两个方向等比缩放，整张地图始终完整可见
+    const cs = getComputedStyle(arena);
+    const availW = arena.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const availH = arena.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const scale = Math.max(0.1, Math.min(availW / W, availH / H));
+    const w = Math.floor(W * scale), h = Math.floor(H * scale);
+    if (w !== cssW || h !== cssH) { cssW = w; cssH = h; cv.style.width = w + 'px'; cv.style.height = h + 'px'; }
     // 像素数跟着实际显示大小走，画布被拉大时不发糊
     const dpr = window.devicePixelRatio || 1;
-    const pw = Math.round((cv.clientWidth || W) * dpr), ph = Math.round(pw * H / W);
+    const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
     if (pw !== bufW || ph !== bufH) { bufW = pw; bufH = ph; cv.width = pw; cv.height = ph; }
-    ctx.setTransform(pw / W, 0, 0, pw / W, 0, 0);
+    ctx.setTransform(pw / W, 0, 0, ph / H, 0, 0);
   }
+
+  // ---------- 标签页 ----------
+  function showTab(name) {
+    document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    document.querySelectorAll('.pane').forEach(p => { p.hidden = p.dataset.pane !== name; });
+  }
+  document.querySelectorAll('.tabs button').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
 
   // ---------- 选手槽 ----------
   let slots = loadSlots();
@@ -224,6 +281,7 @@
   function updateSlotCount() {
     const n = slots.filter(s => s.enabled).length;
     const { cols, rows } = mapSizeFor(Math.max(n, 2));
+    $('tabSlotCount').textContent = n + '/' + slots.length;
     $('slotCount').textContent = '共 ' + slots.length + ' 个，参赛 ' + n + ' 个 · 地图 ' + cols + '×' + rows + ' 格' +
       (slots.length >= MAX_PLAYERS ? ' · 已到上限 ' + MAX_PLAYERS : '');
   }
@@ -276,7 +334,7 @@
   function startMatch() {
     if (enabledSlots().length < 2) { $('status').textContent = '至少勾选 2 个选手'; return; }
     const players = makePlayers(true);
-    if (!players) { $('status').textContent = '有选手的代码加载失败，看右侧红字'; return; }
+    if (!players) { $('status').textContent = '有选手的代码加载失败，看「参赛选手」里的红字'; showTab('slots'); return; }
     match = {
       players,
       totalRounds: Math.max(1, Math.min(999, Number($('rounds').value) || 1)),
@@ -286,6 +344,7 @@
     };
     players.forEach(p => { match.wins[p.id] = 0; match.kills[p.id] = 0; match.selfKills[p.id] = 0; });
     $('log').innerHTML = '';
+    showTab('log');
     match.round = createRound(players, seedFor(0));
     stepAcc = 0; blend = 1;
     running = true;
@@ -306,6 +365,7 @@
     li.textContent = text;
     const ol = $('log');
     ol.insertBefore(li, ol.firstChild);
+    $('logEmpty').hidden = true;
     while (ol.children.length > 200) ol.removeChild(ol.lastChild);
   }
 
@@ -373,43 +433,58 @@
 
   function renderScores() {
     const box = $('scores');
+    const table = document.createElement('table');
+    table.className = 'score-table';
+    table.innerHTML = '<thead><tr><th class="l">#</th><th class="l">选手</th><th>胜</th><th>击杀</th><th>自杀</th><th title="decide 平均耗时 / 最慢一帧">耗时 ms</th><th>报错</th></tr></thead>';
+    const tb = document.createElement('tbody');
+    table.appendChild(tb);
+    const cell = (tr, cls, text) => { const td = document.createElement('td'); td.className = cls; td.textContent = text; tr.appendChild(td); return td; };
+
     if (!match) {
-      box.innerHTML = '<span class="hint">比赛开始后这里显示胜场、击杀和 bot 的运行情况</span>';
-      return;
+      // 还没开赛：列出已勾选的选手，数据先空着
+      enabledSlots().forEach(({ s, i }, n) => {
+        const tr = document.createElement('tr');
+        cell(tr, 'rank l', n + 1);
+        const who = cell(tr, 'who l', (s.name || '选手 ' + (i + 1)).trim());
+        who.insertAdjacentHTML('afterbegin', '<span class="dot" style="background:' + s.color + '"></span>');
+        ['win', '', '', 'meta', 'meta'].forEach(c => cell(tr, c, '–'));
+        tb.appendChild(tr);
+      });
+      $('boardInfo').textContent = '开赛后实时更新';
+    } else {
+      const alive = new Set(match.round.tanks.filter(t => t.alive).map(t => t.id));
+      const sorted = match.players.slice().sort((a, b) =>
+        match.wins[b.id] - match.wins[a.id] || match.kills[b.id] - match.kills[a.id] || match.selfKills[a.id] - match.selfKills[b.id]);
+      const best = match.wins[sorted[0].id];
+      sorted.forEach((p, n) => {
+        const st = p.stats;
+        const tr = document.createElement('tr');
+        if (!alive.has(p.id) && !match.finished) tr.classList.add('dead');
+        if (best > 0 && match.wins[p.id] === best) tr.classList.add('lead');
+        cell(tr, 'rank l', n + 1);
+        const who = cell(tr, 'who l', p.name);
+        who.title = p.name;
+        const dot = document.createElement('span');
+        dot.className = 'dot'; dot.style.background = p.color;
+        who.prepend(dot);
+        cell(tr, 'win', match.wins[p.id]);
+        cell(tr, '', match.kills[p.id]);
+        cell(tr, '', match.selfKills[p.id]);
+        cell(tr, 'meta', (st.calls ? (st.totalMs / st.calls).toFixed(2) : '0') + ' / ' + st.maxMs.toFixed(1));
+        const errTd = cell(tr, 'meta', st.errors);
+        if (st.errors) errTd.style.color = '#b3261e';
+        tb.appendChild(tr);
+        if (st.lastError) {
+          const er = document.createElement('tr');
+          const td = cell(er, 'errline', '最近报错：' + st.lastError);
+          td.colSpan = 7;
+          tb.appendChild(er);
+        }
+      });
+      $('boardInfo').textContent = '已赛 ' + Math.min(match.totalRounds, match.roundIndex + (match.round.over ? 1 : 0)) + ' / ' + match.totalRounds + ' 局' +
+        (match.draws ? ' · 平局 ' + match.draws : '');
     }
-    const rows = match.players.slice().sort((a, b) => match.wins[b.id] - match.wins[a.id]).map(p => {
-      const st = p.stats;
-      const avg = st.calls ? (st.totalMs / st.calls).toFixed(2) : '0';
-      const div = document.createElement('div');
-      div.className = 'score';
-      div.innerHTML =
-        '<span class="dot"></span><span class="name"></span>' +
-        '<span>胜 <b class="w"></b></span><span>击杀 <b class="k"></b></span><span>自杀 <b class="s"></b></span>' +
-        '<span class="meta"></span>';
-      div.querySelector('.dot').style.background = p.color;
-      div.querySelector('.name').textContent = p.name;
-      div.querySelector('.w').textContent = match.wins[p.id];
-      div.querySelector('.k').textContent = match.kills[p.id];
-      div.querySelector('.s').textContent = match.selfKills[p.id];
-      div.querySelector('.meta').textContent = '平均 ' + avg + 'ms / 最慢 ' + st.maxMs.toFixed(1) + 'ms · 报错 ' + st.errors;
-      const wrap = document.createElement('div');
-      wrap.appendChild(div);
-      if (st.lastError) {
-        const e = document.createElement('div');
-        e.className = 'err';
-        e.textContent = '最近报错：' + st.lastError;
-        wrap.appendChild(e);
-      }
-      return wrap;
-    });
-    box.innerHTML = '';
-    if (match.draws) {
-      const d = document.createElement('div');
-      d.className = 'hint';
-      d.textContent = '平局 ' + match.draws;
-      rows.push(d);
-    }
-    rows.forEach(r => box.appendChild(r));
+    box.replaceChildren(table);
   }
 
   let lastHud = 0;
