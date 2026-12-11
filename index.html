@@ -69,11 +69,24 @@
   .slot { border: 1px solid #ddd; border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; }
   .slot.off { opacity: .55; }
   .slot-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
-  .slot-head input[type=text] { width: 110px; }
+  .slot-head input[type=text] { width: 150px; }
+  /* 名称框：能打字，也能从下拉的型号里挑 */
+  .combo { position: relative; display: inline-block; }
+  .combo-list { position: absolute; left: 0; top: 100%; z-index: 5; margin-top: 2px; width: 270px; max-height: 232px; overflow: auto;
+    background: #fff; border: 1px solid #bbb; border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.16); padding: 3px 0; }
+  .combo-list[hidden] { display: none; }
+  .combo-item { display: flex; align-items: center; gap: 2px; padding: 3px 9px; cursor: pointer; white-space: nowrap; font-size: 13px; }
+  .combo-item.active, .combo-item:hover { background: #eef4ec; }
+  .combo-item small { margin-left: auto; padding-left: 10px; color: #888; font-size: 11px; }
+  .combo-empty { padding: 4px 9px; color: #888; font-size: 12px; }
+  .slot.combo-open { position: relative; z-index: 6; opacity: 1; }
   .slot-head input[type=color] { width: 32px; height: 24px; padding: 0; border: none; background: none; }
   textarea { width: 100%; font: 12px/1.45 Consolas, "Courier New", monospace; border: 1px solid #ccc; border-radius: 4px; padding: 6px; resize: vertical; }
   .slot-head .del { margin-left: auto; padding: 2px 8px; color: #8a2a22; }
-  .slots-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; position: sticky; bottom: 0; background: #fff; padding: 6px 0 2px; }
+  .slots-foot { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; position: sticky; bottom: 0; background: #fff; padding: 6px 0 2px; }
+  .slots-foot button { padding: 3px 9px; }
+  .io-bar { flex-basis: 100%; display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; font-size: 13px; }
+  .io-bar[hidden] { display: none; }
   .slot textarea { height: 150px; }
   .slot .err { color: #b3261e; font-size: 12px; margin-top: 4px; white-space: pre-wrap; }
   .pane-prompt { display: flex; flex-direction: column; gap: 6px; }
@@ -134,11 +147,21 @@
         <button data-tab="prompt">提示词</button>
       </div>
       <div class="pane" data-pane="slots">
-        <div class="hint">勾选的选手参赛（2 到 12 个），人越多地图越大。把各模型写的代码贴进去；每个选手的代码在各自的独立线程里运行，单帧超过 1 秒（比如死循环）会被中止，判本局出局。内容会自动存到浏览器本地。<span id="runMode" class="warn-text" hidden> 当前浏览器起不了独立线程，选手代码改在页面里直接运行，没有超时保护，死循环会卡死页面。</span></div>
+        <div class="hint">勾选的选手参赛（2 到 12 个），人越多地图越大。名称可以直接打字，也可以从下拉的常见型号里挑（支持模糊搜索，颜色自动带上）。把各模型写的代码贴进去；每个选手的代码在各自的独立线程里运行，单帧超过 1 秒（比如死循环）会被中止，判本局出局。内容自动存在浏览器本地，换电脑或换打开方式用下面的导出、导入。<span id="runMode" class="warn-text" hidden> 当前浏览器起不了独立线程，选手代码改在页面里直接运行，没有超时保护，死循环会卡死页面。</span></div>
         <div id="slots" style="margin-top:8px"></div>
         <div class="slots-foot">
           <button id="btnAdd">+ 添加选手</button>
+          <button id="btnExport" title="把所有选手（名称、颜色、代码）存成一个文件">导出</button>
+          <button id="btnImport" title="从导出的文件里读回选手">导入</button>
+          <input type="file" id="fileImport" accept=".json,application/json" hidden>
           <span class="hint" id="slotCount"></span>
+          <div class="io-bar" id="importBar" hidden>
+            <span id="importInfo"></span>
+            <button id="btnImportReplace">替换现有</button>
+            <button id="btnImportAppend">追加到后面</button>
+            <button id="btnImportCancel">取消</button>
+          </div>
+          <div class="io-bar hint" id="ioMsg" hidden></div>
         </div>
       </div>
       <div class="pane" data-pane="log" hidden>
@@ -162,11 +185,15 @@
 <script src="runner.js"></script>
 <script src="render.js"></script>
 <script src="bots.js"></script>
+<script src="models.js"></script>
 <script>
 (function () {
   'use strict';
   const { RULES, MAX_PLAYERS, mapSizeFor, createRound, advanceRound, forfeitTank, snapshot,
-    createBotPool, BOT_LIMITS, createFx, drawScene } = TankArena;
+    createBotPool, BOT_LIMITS, createFx, drawScene, zoneRect, roundResults } = TankArena;
+  const TITLE = document.title;
+  const NAME_MAX = 24;
+  const EXPORT_FORMAT = 'tank-arena-contestants';
   const MARGIN = 24;
   const STORE_KEY = 'tank-arena-slots-v1';
   const LEAD = 40;            // 模拟最多比画面领先多少步，这样画面能提前知道哪一发会决定胜负
@@ -176,6 +203,8 @@
   const SLOW_AFTER_MS = 1000; // 命中后再慢放多久
   const SLOW_FX = 0.3;        // 慢放时爆炸等特效的速度
   const END_PAUSE_MS = 1500;  // 一局结束到下一局开始的停顿
+  const BG_AFTER_MS = 250;    // 这么久没画过一帧，就当页面在后台（最小化、切到别的标签页、被别的窗口盖住）
+  const BG_STEP_MS = 1200;    // 后台时一次最多补这么多毫秒的进度
   const PALETTE = ['#3a8a4a', '#7b4fc9', '#d0632b', '#2f6fb5', '#c2366b', '#b08a12',
     '#1f8f8a', '#6b4a2b', '#e05a47', '#5b6b7a', '#8bb22f', '#9c3fb0'];
   const DEFAULT_SLOTS = [
@@ -218,9 +247,18 @@
   function loadSlots() {
     try {
       const saved = JSON.parse(localStorage.getItem(STORE_KEY));
-      if (Array.isArray(saved) && saved.length) return saved;
+      if (Array.isArray(saved) && saved.length) return saved.map(upgradeSample);
     } catch (e) { /* 存储坏了就用默认 */ }
     return DEFAULT_SLOTS.map(s => ({ ...s }));
+  }
+
+  // 存着的如果是以前版本的示例代码（一个字没改过），换成现在的版本。新版示例认识缩圈
+  function upgradeSample(s) {
+    if (!s || typeof s.code !== 'string' || !window.SAMPLE_BOTS_OLD) return s;
+    let h = 5381;
+    for (let i = 0; i < s.code.length; i++) h = (Math.imul(h, 33) ^ s.code.charCodeAt(i)) >>> 0;
+    const key = SAMPLE_BOTS_OLD[h.toString(36) + ':' + s.code.length];
+    return key && SAMPLE_BOTS[key] ? { ...s, code: SAMPLE_BOTS[key] } : s;
   }
 
   function isUntouched(code) {
@@ -264,7 +302,8 @@
       el.innerHTML =
         '<div class="slot-head">' +
           '<input type="checkbox" class="en">' +
-          '<input type="text" class="nm" maxlength="16">' +
+          '<span class="combo"><input type="text" class="nm" maxlength="' + NAME_MAX + '" autocomplete="off" spellcheck="false" placeholder="名称，可搜型号" title="直接打字，或从下拉的型号里挑">' +
+            '<div class="combo-list" hidden></div></span>' +
           '<input type="color" class="cl">' +
           '<select class="preset"><option value="">载入示例…</option>' +
             '<option value="hunter">追踪者</option><option value="wanderer">游荡者</option><option value="empty">空模板</option></select>' +
@@ -279,6 +318,11 @@
       q('.code').value = s.code;
       q('.en').onchange = e => { s.enabled = e.target.checked; el.classList.toggle('off', !s.enabled); saveSlots(); updateSlotCount(); refreshPreview(); };
       q('.nm').oninput = e => { s.name = e.target.value; saveSlots(); refreshPreview(); };
+      attachCombo(q('.nm'), q('.combo-list'), el, m => {
+        s.name = m.name; s.color = m.color;
+        q('.nm').value = m.name; q('.cl').value = m.color;
+        saveSlots(); refreshPreview();
+      });
       q('.cl').oninput = e => { s.color = e.target.value; saveSlots(); refreshPreview(); };
       q('.code').oninput = e => { s.code = e.target.value; q('.err').textContent = ''; saveSlots(); };
       q('.preset').onchange = e => {
@@ -299,6 +343,167 @@
     updateSlotCount();
   }
 
+  // 名称框的下拉：聚焦时列出全部型号，打字时按输入模糊筛选。上下键选、回车确认、Esc 收起；不选就按打的字用
+  function attachCombo(input, list, slotEl, onPick) {
+    let items = [], active = -1;
+    const isOpen = () => !list.hidden;
+    const close = () => { list.hidden = true; slotEl.classList.remove('combo-open'); active = -1; };
+    const mark = () => {
+      list.querySelectorAll('.combo-item').forEach((it, i) => it.classList.toggle('active', i === active));
+      const cur = list.querySelector('.combo-item.active');
+      if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+    };
+    const show = query => {
+      items = searchModels(query);
+      active = query && items.length ? 0 : -1;
+      list.replaceChildren();
+      items.forEach((m, i) => {
+        const it = document.createElement('div');
+        it.className = 'combo-item';
+        it.dataset.i = i;
+        const dot = document.createElement('span');
+        dot.className = 'dot'; dot.style.background = m.color;
+        const sub = document.createElement('small');
+        sub.textContent = m.vendor;
+        it.append(dot, document.createTextNode(m.name), sub);
+        list.appendChild(it);
+      });
+      if (!items.length) {
+        const none = document.createElement('div');
+        none.className = 'combo-empty';
+        none.textContent = '列表里没有这个型号，就按你打的名字用';
+        list.appendChild(none);
+      }
+      list.hidden = false;
+      slotEl.classList.add('combo-open');
+      mark();
+    };
+    const pick = m => { close(); onPick(m); };
+    input.addEventListener('focus', () => show(''));
+    input.addEventListener('input', () => show(input.value));
+    input.addEventListener('blur', close);
+    input.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!isOpen()) { show(''); return; }
+        if (!items.length) return;
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        active = active < 0 ? (step > 0 ? 0 : items.length - 1) : (active + step + items.length) % items.length;
+        mark();
+      } else if (e.key === 'Enter') {
+        if (isOpen() && active >= 0) { e.preventDefault(); pick(items[active]); }
+        else close();
+      } else if (e.key === 'Escape') {
+        close();
+      }
+    });
+    // 用 mousedown 而不是 click：先于输入框失焦，下拉还没收起
+    list.addEventListener('mousedown', e => {
+      e.preventDefault();
+      const it = e.target.closest ? e.target.closest('.combo-item') : null;
+      if (it) pick(items[Number(it.dataset.i)]);
+    });
+  }
+
+  // ---------- 导出 / 导入 ----------
+  function exportData() {
+    return {
+      format: EXPORT_FORMAT, version: 1, exportedAt: new Date().toISOString(),
+      contestants: slots.map(s => ({ name: s.name, color: s.color, enabled: !!s.enabled, code: s.code })),
+    };
+  }
+
+  // 把文件内容读成选手列表，读不出来就抛错。也认直接存着选手数组的文件
+  function parseContestants(text) {
+    let data;
+    try { data = JSON.parse(text); } catch (e) { throw new Error('这不是导出的选手文件（不是合法的 JSON）'); }
+    const arr = Array.isArray(data) ? data : data && Array.isArray(data.contestants) ? data.contestants : null;
+    if (!arr) throw new Error('文件里没有找到选手列表');
+    const list = [];
+    for (const x of arr) {
+      if (!x || typeof x !== 'object' || typeof x.code !== 'string' || x.code.length > 2000000) continue;
+      list.push({
+        name: String(x.name == null ? '' : x.name).slice(0, NAME_MAX) || '选手 ' + (list.length + 1),
+        color: /^#[0-9a-f]{6}$/i.test(x.color) ? x.color.toLowerCase() : PALETTE[list.length % PALETTE.length],
+        enabled: x.enabled !== false,
+        code: x.code,
+      });
+    }
+    if (!list.length) throw new Error('文件里没有可用的选手');
+    return list;
+  }
+
+  let ioTimer = 0;
+  function ioMessage(text, bad) {
+    const box = $('ioMsg');
+    box.textContent = text;
+    box.classList.toggle('warn-text', !!bad);
+    box.hidden = !text;
+    clearTimeout(ioTimer);
+    if (text && !bad) ioTimer = setTimeout(() => { box.hidden = true; }, 6000);
+  }
+
+  function exportSlots() {
+    const d = new Date(), p2 = n => String(n).padStart(2, '0');
+    const name = 'tank-arena-contestants-' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + '.json';
+    try {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(exportData(), null, 2)], { type: 'application/json' }));
+      const a = document.createElement('a');
+      a.href = url; a.download = name; a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      ioMessage('已导出 ' + slots.length + ' 个选手：' + name + '（在浏览器的下载文件夹里）');
+    } catch (e) {
+      ioMessage('导出失败：' + ((e && e.message) || e), true);
+    }
+  }
+
+  let pendingImport = null;
+  function closeImport() {
+    pendingImport = null;
+    $('importBar').hidden = true;
+    $('fileImport').value = '';
+  }
+
+  function offerImport(text, fileName) {
+    try { pendingImport = parseContestants(text); }
+    catch (e) { closeImport(); ioMessage('导入失败：' + e.message, true); return; }
+    ioMessage('');
+    const room = MAX_PLAYERS - slots.length;
+    $('importInfo').textContent = '「' + fileName + '」里有 ' + pendingImport.length + ' 个选手：' +
+      pendingImport.slice(0, 4).map(s => s.name).join('、') + (pendingImport.length > 4 ? ' 等' : '');
+    $('btnImportAppend').disabled = room <= 0;
+    $('btnImportAppend').title = room <= 0 ? '已经有 ' + MAX_PLAYERS + ' 个选手，放不下了' : '';
+    $('importBar').hidden = false;
+    $('importBar').scrollIntoView && $('importBar').scrollIntoView({ block: 'nearest' });
+  }
+
+  function applyImport(replace) {
+    const list = pendingImport;
+    if (!list) return;
+    if (replace && slots.some(s => !isUntouched(s.code)) &&
+      !confirm('替换会删掉现在的 ' + slots.length + ' 个选手和它们的代码，确定？')) return;
+    const base = replace ? [] : slots;
+    const take = list.slice(0, MAX_PLAYERS - base.length);
+    slots = base.concat(take.map(s => ({ ...s })));
+    closeImport();
+    saveSlots();
+    renderSlots();
+    refreshPreview();
+    ioMessage('已导入 ' + take.length + ' 个选手' + (take.length < list.length ? '，另外 ' + (list.length - take.length) + ' 个超出 ' + MAX_PLAYERS + ' 个的上限没放进来' : '') +
+      (match && !match.finished ? '。正在进行的比赛不受影响，点「重新开始」才用新的' : ''));
+  }
+
+  function readImportFile(file) {
+    if (!file) return;
+    const done = text => offerImport(text, file.name);
+    const fail = () => { closeImport(); ioMessage('导入失败：读不了这个文件', true); };
+    if (file.text) file.text().then(done, fail);
+    else { const fr = new FileReader(); fr.onload = () => done(String(fr.result)); fr.onerror = fail; fr.readAsText(file); }
+  }
+
   function updateSlotCount() {
     const n = slots.filter(s => s.enabled).length;
     const { cols, rows } = mapSizeFor(Math.max(n, 2));
@@ -309,14 +514,21 @@
 
   // ---------- 比赛流程 ----------
   // 模拟和画面是分开的：模拟（sim）按步推进，每步的快照存进 view.frames；
-  // 画面按自己的时钟（view.dispT，单位是步）在快照之间插值播放，击杀、胜负也是画面播到那一步才记分和写战报。
+  // 播放按自己的时钟（view.dispT，单位是步）往前走，击杀、胜负也是播到那一步才记分和写战报。
+  // 播放时钟由 tick() 推进，真正往画布上画是 draw()。页面在前台时两个都跟着屏幕刷新走；
+  // 页面到了后台，浏览器不再刷新屏幕，tick() 改由一个独立线程里的定时器来催，比赛照常往下打，只是不画。
   let match = null;
   let view = null;       // 当前这一局的画面状态
   let preview = null;    // 没开赛时显示的地图预览
   let running = false;
   let startToken = 0;
   let playClock = 0;     // 比赛进行中累计的毫秒数，暂停时不走
+  let lastTick = 0;      // 上一次 tick() 的时刻
+  let lastDraw = -1e9;   // 上一次画面刷新的时刻
+  let clock = null;      // 后台时钟
+  let lockWanted = false, releaseLock = null;
   const fx = createFx();
+  const inBackground = () => performance.now() - lastDraw > BG_AFTER_MS;
 
   function enabledSlots() {
     return slots.map((s, i) => ({ s, i })).filter(x => x.s.enabled);
@@ -350,6 +562,55 @@
     view = null;
     running = false;
     fx.reset();
+    stopClock();
+  }
+
+  // ---------- 后台时钟 ----------
+  // 页面在后台时，浏览器会停掉屏幕刷新回调，页面自己的定时器也会被放慢到一秒一次甚至更慢。
+  // 独立线程里的定时器不受这个限制，所以起一个只管报时的小线程，比赛期间每 16 毫秒叫一次页面
+  function bgTick() {
+    if (!inBackground()) return; // 前台有屏幕刷新在推进，不用它
+    tick(performance.now(), BG_STEP_MS);
+  }
+
+  function startClock() {
+    if (clock) return;
+    const fallback = () => ({ timer: setInterval(bgTick, 16) });
+    try {
+      const url = URL.createObjectURL(new Blob(['setInterval(function () { postMessage(0); }, 16);'], { type: 'text/javascript' }));
+      const w = new Worker(url);
+      const mine = clock = { worker: w, url };
+      w.onmessage = bgTick;
+      // 线程起不来就退回页面自己的定时器：后台会慢一些（大约一秒推进一次），但不会停
+      w.onerror = ev => {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        if (clock !== mine) return;
+        stopClock();
+        clock = fallback();
+      };
+    } catch (e) {
+      clock = fallback();
+    }
+    // 比赛期间占一把锁。有的浏览器会冻结长时间待在后台的标签页，占着锁的页面一般不会被冻
+    lockWanted = true;
+    try {
+      if (navigator.locks && navigator.locks.request) {
+        navigator.locks.request('tank-arena-match', { mode: 'shared' }, () => {
+          if (!lockWanted) return undefined;
+          return new Promise(resolve => { releaseLock = resolve; });
+        }).catch(() => {});
+      }
+    } catch (e) { /* 没有这个功能就算了 */ }
+  }
+
+  function stopClock() {
+    lockWanted = false;
+    if (releaseLock) { releaseLock(); releaseLock = null; }
+    if (!clock) return;
+    if (clock.worker) { try { clock.worker.terminate(); } catch (e) { /* 忽略 */ } }
+    if (clock.url) { try { URL.revokeObjectURL(clock.url); } catch (e) { /* 忽略 */ } }
+    if (clock.timer) clearInterval(clock.timer);
+    clock = null;
   }
 
   async function startMatch() {
@@ -388,6 +649,7 @@
       totalRounds: Math.max(1, Math.min(999, Number($('rounds').value) || 1)),
       roundIndex: 0,
       wins: {}, kills: {}, selfKills: {}, draws: 0,
+      last: null,          // 上一局每个选手的结果，下一局告诉选手
       finished: false,
     };
     players.forEach(p => { match.wins[p.id] = 0; match.kills[p.id] = 0; match.selfKills[p.id] = 0; });
@@ -398,15 +660,16 @@
     $('btnSkip').disabled = false;
     $('btnPause').textContent = '暂停';
     $('btnStart').textContent = '重新开始';
+    startClock();
     startRound(0);
   }
 
   async function startRound(index) {
     const m = match;
-    const round = createRound(m.players, seedFor(index));
+    const round = createRound(m.players, seedFor(index), { round: index + 1, totalRounds: m.totalRounds, last: m.last });
     const v = view = {
       round, frames: [snapshot(round)], base: 0, hits: new Map(), events: [],
-      dispT: 0, decisiveAt: null, lethal: new Set(),
+      dispT: 0, decisiveAt: null, lethal: new Set(), skipped: false,
       loading: true, busy: false, ended: false, endedClock: 0, slow: false, slowShown: false, slowEnd: false, advancing: false,
     };
     fx.reset();
@@ -425,7 +688,9 @@
     const r = v.round;
     if (r.over) return;
     const speed = Number($('speed').value) || 1;
-    if (r.tick >= Math.floor(v.dispT) + Math.max(LEAD, Math.ceil(speed * 4))) return;
+    // 后台时 tick() 来得可能没那么勤，一次要补的进度多，模拟就多领先一些
+    const lead = Math.max(LEAD, Math.ceil(speed * 4), inBackground() ? Math.ceil(speed * RULES.fps * BG_STEP_MS / 1000) : 0);
+    if (r.tick >= Math.floor(v.dispT) + lead) return;
     v.busy = true;
     const alive = r.tanks.filter(t => t.alive);
     match.pool.decide(r, alive).then(results => {
@@ -494,6 +759,11 @@
         log('[' + t + '] ' + nameOf(ev.killerId) + ' 击毁了 ' + nameOf(ev.victimId));
         fx.notify([tag(ev.killerId), { text: '击毁' }, tag(ev.victimId)]);
       }
+    } else if (ev.type === 'zone') {
+      const pos = posOf(ev.victimId);
+      fx.explode(pos.x, pos.y, playerOf(ev.victimId).color, false);
+      log('[' + t + '] ' + nameOf(ev.victimId) + ' 在安全区外待得太久，被淘汰');
+      fx.notify([tag(ev.victimId), { text: '被缩圈淘汰' }]);
     } else if (ev.type === 'forfeit') {
       const pos = posOf(ev.victimId);
       fx.fizzle(pos.x, pos.y);
@@ -514,7 +784,7 @@
         log('第 ' + n + ' 局：' + nameOf(ev.winnerId) + ' 获胜');
         fx.setBanner([tag(ev.winnerId), { text: '获胜' }]);
       } else {
-        const why = ev.reason === 'timeout' ? '超时' : '同归于尽';
+        const why = ev.reason === 'timeout' ? '超时' : ev.reason === 'zone' ? '同时被缩圈淘汰' : '同归于尽';
         match.draws++;
         log('第 ' + n + ' 局：平局（' + why + '）');
         fx.setBanner([{ text: '平局 · ' + why }]);
@@ -529,7 +799,8 @@
       const speed = Number($('speed').value) || 1;
       let rate = speed, slow = false;
       let limit = v.base + v.frames.length - 1; // 画面不能超过模拟已经算出来的步数
-      if (speed <= SLOW_MAX_SPEED && v.decisiveAt != null) {
+      // 后台没人看，不做慢放，按选的速度一直打
+      if (speed <= SLOW_MAX_SPEED && v.decisiveAt != null && !inBackground()) {
         // 决胜一击前的一小段用慢速播放
         const slowRate = Math.min(0.2, speed * 0.5);
         const enter = v.decisiveAt - Math.round(SLOW_SECONDS * RULES.fps * slowRate);
@@ -555,11 +826,13 @@
 
   function nextRound() {
     view.advancing = true;
+    match.last = roundResults(view.round, view.skipped);
     match.roundIndex++;
     if (match.roundIndex < match.totalRounds) { startRound(match.roundIndex); return; }
     match.finished = true;
     running = false;
     match.pool.dispose();
+    stopClock();
     $('btnPause').disabled = true;
     $('btnSkip').disabled = true;
     const top = (score) => {
@@ -570,6 +843,8 @@
     log(w.list.length === 1 ? '比赛结束，冠军：' + w.list[0].name + '（' + w.best + ' 胜）' : '比赛结束，并列第一：' + w.list.map(p => p.name).join('、'));
     if (k.best > 0) log('击杀最多：' + k.list.map(p => p.name).join('、') + '（' + k.best + ' 次）');
     fx.setBanner(w.list.length === 1 ? [{ text: '冠军' }, tag(w.list[0].id)] : [{ text: '比赛结束 · 并列第一' }]);
+    // 后台时钟已经停了，页面要是还在后台就没人再来刷新文字，这里自己刷一次，标签页标题上能看到打完了
+    updateHud();
   }
 
   function skipRound() {
@@ -577,6 +852,7 @@
     if (!match || match.finished || !v || v.loading) return;
     if (v.ended) { if (!v.advancing) nextRound(); return; } // 已经打完在停顿，直接进下一局
     v.round.over = true;
+    v.skipped = true;
     v.events.length = 0; // 模拟已经算出来但画面还没播到的事不算数
     v.decisiveAt = null;
     v.ended = true; v.endedClock = playClock; v.slowEnd = false; v.slow = false;
@@ -592,7 +868,17 @@
     const v = view;
     const head = '第 ' + (match.roundIndex + 1) + ' / ' + match.totalRounds + ' 局 · ' + (Math.floor(v.dispT) / RULES.fps).toFixed(1) + 's';
     if (v.ended) return head + ' · 本局结束，马上下一局';
-    return head + (running ? (v.slow ? ' · 慢放' : '') : ' · 已暂停');
+    // 缩圈：开始前 10 秒起倒计时，开始后一直提示
+    const zs = v.round.shared.rules.zoneStart, left = (zs - v.dispT) / RULES.fps;
+    const zone = left <= 0 ? ' · 缩圈中' : left <= 10 ? ' · ' + Math.ceil(left) + 's 后缩圈' : '';
+    return head + zone + (running ? (v.slow ? ' · 慢放' : '') : ' · 已暂停');
+  }
+
+  // 标签页标题上也写进度，页面在后台时从任务栏、标签上就能看到打到第几局
+  function titleText() {
+    if (!match) return TITLE;
+    if (match.finished) return '比赛结束 · ' + TITLE;
+    return '第 ' + (match.roundIndex + 1) + '/' + match.totalRounds + ' 局' + (running ? '' : '（暂停）') + ' · ' + TITLE;
   }
 
   const cell = (tr, cls, text) => { const td = document.createElement('td'); td.className = cls; td.textContent = text; tr.appendChild(td); return td; };
@@ -711,7 +997,10 @@
   function sceneOf(v) {
     const r = v.round;
     const i = Math.max(v.base, Math.min(Math.floor(v.dispT), v.base + v.frames.length - 1));
+    const rules = r.shared.rules;
+    const zone = v.dispT > rules.zoneStart ? Object.assign(zoneRect(rules, v.dispT), { grace: rules.zoneGrace }) : null;
     return {
+      zone,
       cols: r.cols, rows: r.rows, walls: r.walls, tanks: r.tanks,
       a: frameAt(v, i), b: frameAt(v, i + 1), k: v.dispT - i,
       frameAt: tick => frameAt(v, tick), hits: v.hits.get(i), lethal: v.lethal,
@@ -719,16 +1008,31 @@
     };
   }
 
-  let lastHud = 0, lastNow = 0;
-  function frame(now) {
-    const dt = Math.min(50, Math.max(0, now - (lastNow || now)));
-    lastNow = now;
+  // 推进比赛：播放时钟、记分、催模拟、更新文字。不碰画布，所以页面在后台也能跑。
+  // maxDt：这一次最多算经过了多少毫秒（卡顿或者电脑睡了一觉回来，不让比赛一下子跳一大截）
+  let lastHud = 0;
+  function tick(now, maxDt) {
+    const dt = Math.min(maxDt, Math.max(0, now - (lastTick || now)));
+    lastTick = now;
     if (match && view) {
       const playing = running && !match.finished;
-      if (playing) { stepDisplay(view, dt); pump(); }
+      if (playing) { stepDisplay(view, dt); pump(); if (match && match.pool.poll) match.pool.poll(); }
       // 暂停时特效也停住；比赛打完后让剩下的提示自己淡出
-      fx.advance(playing || match.finished ? dt : 0, view.slow ? SLOW_FX : 1, playing && view.slow);
+      if (match && view) fx.advance(playing || match.finished ? dt : 0, view.slow ? SLOW_FX : 1, playing && view.slow);
     }
+    if (now - lastHud > 150) { lastHud = now; updateHud(); }
+  }
+
+  function updateHud() {
+    const s = statusText();
+    if (s !== null) $('status').textContent = s;
+    const t = titleText();
+    if (document.title !== t) document.title = t;
+    renderScores();
+    renderStats();
+  }
+
+  function draw() {
     const v = match ? view : null;
     fitCanvas(v ? v.round : preview && preview.round);
     if (v) drawScene(ctx, sceneOf(v), MARGIN);
@@ -736,14 +1040,15 @@
       const r = preview.round;
       drawScene(ctx, { cols: r.cols, rows: r.rows, walls: r.walls, tanks: r.tanks, a: preview.snap, pxScale: cssW ? W / cssW : 1 }, MARGIN);
     } else { ctx.fillStyle = '#f4f3ee'; ctx.fillRect(0, 0, W, H); }
+  }
 
-    if (now - lastHud > 150) {
-      lastHud = now;
-      const s = statusText();
-      if (s !== null) $('status').textContent = s;
-      renderScores();
-      renderStats();
-    }
+  // 屏幕每刷新一次调一次。页面在后台时浏览器不会调它
+  function frame() {
+    const now = performance.now();
+    // 刚从后台回来的这一下也按后台算，把离开期间该走的进度补上
+    tick(now, inBackground() ? BG_STEP_MS : 50);
+    lastDraw = now;
+    draw();
     requestAnimationFrame(frame);
   }
 
@@ -769,15 +1074,21 @@
       '',
       '【state 结构】',
       '{',
-      '  tick, maxTicks,            // 当前帧号；本局帧数上限（9×6 地图为 ' + R.maxTicks + '，地图越大越长），到时还有多人存活算平局',
-      '  me: { id, name, x, y, angle, cooldown, bulletsLeft },',
-      '                             // cooldown 为 0 且 bulletsLeft > 0 时 fire 才会生效',
-      '  enemies: [{ id, name, x, y, angle }],   // 仍存活的敌人，可能有 1 到 ' + (MAX_PLAYERS - 1) + ' 个，混战时注意别被围攻',
+      '  tick, maxTicks,            // 当前帧号；本局帧数上限（9×6 地图为 ' + R.maxTicks + '，地图越大越长）。因为有缩圈，每局都会在这之前结束',
+      '  me: { id, name, x, y, angle, cooldown, bulletsLeft, zoneTicks },',
+      '                             // cooldown 为 0 且 bulletsLeft > 0 时 fire 才会生效；zoneTicks 是本局在安全区外累计待过的帧数',
+      '  enemies: [{ id, name, x, y, angle, zoneTicks }],   // 仍存活的敌人，可能有 1 到 ' + (MAX_PLAYERS - 1) + ' 个，混战时注意别被围攻',
       '  bullets: [{ x, y, vx, vy, ownerId, age, ttl }],   // 场上所有子弹，包括自己的；ttl 是剩余帧数',
       '  walls: [{ x, y, w, h }],   // 所有墙，轴对齐矩形（左上角 + 宽高），墙厚 ' + R.wallThickness,
       '  maze: { cols, rows, cellSize, cells },   // cells[r][c] = { top, right, bottom, left }，true 表示该侧有墙',
-      '  rules: { ... },            // 下面这些数值的对象形式，另含本局的 cols、rows、width、height',
-      '  memory: {}                 // 本局内跨帧保留的对象，随便读写，每局开始时重置',
+      '  rules: { ... },            // 下面这些数值的对象形式，另含本局的 cols、rows、width、height、zoneStart、zoneClose、zoneGrace',
+      '  memory: {},                // 本局内跨帧保留的对象，随便读写，每局开始时重置',
+      '  zone: { x, y, w, h },      // 当前的安全区（轴对齐矩形），见下面的缩圈规则',
+      '  random,                    // 函数：state.random() 返回 0 到 1 之间的随机数。需要随机时请用它而不是 Math.random()，它跟着比赛种子走，同一个种子可以完整重放一局',
+      '  matchMemory: {},           // 整场比赛跨局保留的对象，随便读写（只改里面的内容，建议只放数字、字符串、数组、普通对象）。可以用来记对手的习惯、哪种打法赢得多，下一局调整。如果某一局你的代码超时被中止，那一局里写进去的内容会丢',
+      '  round, totalRounds,        // 现在是第几局（从 1 开始）、这场一共几局',
+      '  lastResult                 // 上一局你的结果，第 1 局为 null：{ winnerId, survived, killerId, kills }',
+      '                             // winnerId 平局时为 null；killerId 是击毁你的坦克 id（等于你自己的 id 表示被自己的子弹打死，没被子弹打死为 null）；kills 是你上一局的击杀数',
       '}',
       'walls、maze、rules 是只读的冻结对象。',
       '',
@@ -786,10 +1097,13 @@
       '- 子弹从坦克中心射出，半径 ' + R.bulletRadius + '，速度 ' + R.bulletSpeed + ' 像素/帧，碰墙反弹（撞横墙 vy 取反，撞竖墙 vx 取反，正撞墙角则原路弹回），存活 ' + R.bulletLife + ' 帧',
       '- 开火冷却 ' + R.fireCooldown + ' 帧，每辆坦克场上最多同时存在 ' + R.maxBullets + ' 颗自己的子弹',
       '- 任何子弹碰到坦克都会摧毁它，包括自己的子弹（发射后前 ' + R.ownBulletGrace + ' 帧对自己无效）',
-      '- 每局迷宫随机生成，出生点随机，最后存活的坦克获胜',
+      '- 地图每局随机生成，但上下、左右都镜像对称，出生点和初始朝向也按对称摆放，所以同一局里各选手的条件对等（参赛人数是奇数时会空出一个对称位）',
+      '- 地图不全是一格宽的走廊：正中央一定有一块没有墙的开阔区，其他位置也可能有。开阔区里没有掩体，要靠走位躲子弹，也适合打反弹',
+      '- 缩圈：第 rules.zoneStart 帧（本局帧数上限的 ' + Math.round(R.zoneStartRatio * 100) + '%）之前安全区是整张地图；之后安全区朝地图正中心匀速收缩，到第 rules.zoneClose 帧缩成一个点。坦克中心在 state.zone 之外的每一帧，zoneTicks 加 1（累计，回到圈内不清零）；累计到 rules.zoneGrace（' + R.zoneGrace + '）帧，坦克被淘汰，不算任何人的击杀。缩圈比坦克慢得多，但迷宫里要绕路，别等到最后才往中间走',
+      '- 最后存活的坦克获胜。只有最后几辆坦克在同一帧一起出局才算平局',
       '- 多局累计两个排名：胜场榜（赢下的局数）和击杀榜（击毁其他坦克的次数，被自己的子弹打死不算）',
       '',
-      '目标：赢下尽可能多的局，同时尽量多击毁对手。可以考虑寻路、瞄准、利用反弹、躲避子弹、避免被自己的子弹打死。',
+      '目标：赢下尽可能多的局，同时尽量多击毁对手。可以考虑寻路、瞄准、利用反弹、躲避子弹、避免被自己的子弹打死、缩圈后及时进圈并占住中央，以及用 matchMemory 跨局调整打法。',
     ].join('\n');
   }
 
@@ -802,6 +1116,12 @@
     $('btnPause').textContent = running ? '暂停' : '继续';
   };
   $('btnSkip').onclick = skipRound;
+  $('btnExport').onclick = exportSlots;
+  $('btnImport').onclick = () => { $('fileImport').value = ''; $('fileImport').click(); };
+  $('fileImport').onchange = e => readImportFile(e.target.files && e.target.files[0]);
+  $('btnImportReplace').onclick = () => applyImport(true);
+  $('btnImportAppend').onclick = () => applyImport(false);
+  $('btnImportCancel').onclick = closeImport;
   $('seed').oninput = refreshPreview;
   $('prompt').value = buildPrompt();
   $('btnCopy').onclick = async () => {

@@ -10,11 +10,12 @@
   const WATCH_MS = 100;
   const WATCH_CAP_MS = 250;       // 主线程自己卡顿或标签页被挂起的时间不算在选手头上
 
-  // 这个函数的源码会被拼进线程脚本，在线程里执行。compileBot、deepFreeze、toUnit、unpackState 由下面拼进去
+  // 这个函数的源码会被拼进线程脚本，在线程里执行。compileBot、deepFreeze、toUnit、unpackState、zoneRect、seededRandom 由下面拼进去
   function workerBody() {
     var send = self.postMessage.bind(self);
     var decide = null;
     var ctx = null;
+    var matchMemory = {}; // 整场比赛保留，线程活着就一直在
     // 以前选手代码和页面在同一个环境里，写了 window.xxx 也能跑，这里保持兼容
     try { self.window = self; } catch (e) { /* 没有也不影响 */ }
 
@@ -39,8 +40,15 @@
         }
         send(out);
       } else if (m && m.type === 'round') {
-        ctx = { meId: m.meId, names: m.names, shared: deepFreeze(m.shared), memory: {} };
+        ctx = {
+          meId: m.meId, names: m.names, shared: deepFreeze(m.shared), memory: {},
+          random: seededRandom(m.seed, m.meId), matchMemory: matchMemory,
+          round: m.round, totalRounds: m.totalRounds, lastResult: m.lastResult || null,
+        };
+        // 每局开始时把整场记忆抄一份给页面。线程因为超时被中止后，新线程从这份接着用
+        try { send({ type: 'mem', data: matchMemory }); } catch (e) { /* 里面放了传不过去的东西（比如函数），那就没有备份 */ }
       } else if (m && m.type === 'init') {
+        if (m.matchMemory && typeof m.matchMemory === 'object') matchMemory = m.matchMemory;
         try {
           decide = compileBot(m.code);
           send({ type: 'ready' });
@@ -56,7 +64,7 @@
     if (!workerUrl) {
       // 用 Blob 而不是单独的 js 文件：双击打开（file://）时浏览器不让从文件创建线程，Blob 可以
       const src = "'use strict';\n" + [
-        TA.deepFreeze, TA.toUnit, TA.compileBot, TA.unpackState,
+        TA.deepFreeze, TA.toUnit, TA.compileBot, TA.unpackState, TA.zoneRect, TA.seededRandom,
       ].map(String).join('\n') + '\n(' + String(workerBody) + ')();\n';
       workerUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
     }
@@ -94,27 +102,35 @@
 
   // players: [{ id, name, code, stats, disqualified }]，stats 里会累计 calls / totalMs / maxMs / errors / lastError / timeouts
   function createBotPool(players) {
-    const bots = players.map(p => ({ player: p, worker: null, wait: null, decide: null }));
+    const bots = players.map(p => ({ player: p, worker: null, wait: null, decide: null, savedMemory: null }));
     const byId = new Map(bots.map(b => [b.player.id, b]));
     const pool = { mode: 'worker', limits: { decideMs: DECIDE_TIMEOUT_MS, maxTimeouts: MAX_TIMEOUTS } };
     let seq = 0, timer = null, disposed = false, inflight = Promise.resolve();
 
+    // 看看有没有等超时的。返回还有没有在等的
+    function check() {
+      if (disposed) return false;
+      const t = now();
+      let any = false;
+      for (const bot of bots) {
+        const w = bot.wait;
+        if (!w) continue;
+        w.waited += Math.min(t - w.seen, WATCH_CAP_MS);
+        w.seen = t;
+        if (w.waited >= w.limit) onTimeout(bot);
+        else any = true;
+      }
+      return any;
+    }
+
     function watch() {
       if (timer || disposed) return;
       timer = setInterval(() => {
-        const t = now();
-        let any = false;
-        for (const bot of bots) {
-          const w = bot.wait;
-          if (!w) continue;
-          w.waited += Math.min(t - w.seen, WATCH_CAP_MS);
-          w.seen = t;
-          if (w.waited >= w.limit) onTimeout(bot);
-          else any = true;
-        }
-        if (!any) { clearInterval(timer); timer = null; }
+        if (!check()) { clearInterval(timer); timer = null; }
       }, WATCH_MS);
     }
+    // 页面在后台时浏览器会把定时器放慢，页面那边有不受影响的时钟，由它顺带来催一下
+    pool.poll = check;
 
     function setWait(bot, kind, limit, resolve) {
       bot.wait = { kind, limit, waited: 0, seen: now(), seq, resolve };
@@ -144,7 +160,9 @@
     }
 
     function onMessage(bot, w, m) {
-      if (bot.worker !== w || !bot.wait || !m) return;
+      if (bot.worker !== w || !m) return;
+      if (m.type === 'mem') { bot.savedMemory = m.data; return; }
+      if (!bot.wait) return;
       if (bot.wait.kind === 'init') {
         if (m.type === 'ready') settle(bot, null);
         else if (m.type === 'initError') { kill(bot); settle(bot, m.message || '加载失败'); }
@@ -172,7 +190,7 @@
           if (bot.worker === w && bot.wait && bot.wait.kind === 'init') { kill(bot); settle(bot, '加载失败：' + ((ev && ev.message) || '线程出错')); }
         };
         setWait(bot, 'init', INIT_TIMEOUT_MS, resolve);
-        w.postMessage({ type: 'init', code: bot.player.code });
+        w.postMessage({ type: 'init', code: bot.player.code, matchMemory: bot.savedMemory });
       });
     }
 
@@ -209,7 +227,11 @@
           if (disposed) return;
           if (err) { pl.stats.lastError = err; out.push(pl.id); return; }
         }
-        bot.worker.postMessage({ type: 'round', meId: pl.id, names, shared: round.shared });
+        bot.worker.postMessage({
+          type: 'round', meId: pl.id, names, shared: round.shared, seed: round.seed,
+          round: round.info.round, totalRounds: round.info.totalRounds,
+          lastResult: (round.info.last && round.info.last[pl.id]) || null,
+        });
       }));
       inflight = p;
       await p;

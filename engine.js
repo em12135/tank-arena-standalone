@@ -1,4 +1,4 @@
-// 迷宫坦克对战引擎：迷宫生成、移动碰撞、子弹反弹、调用 bot。画面在 render.js，选手线程在 runner.js
+// 迷宫坦克对战引擎：对称地图生成、移动碰撞、子弹反弹、缩圈、调用 bot。画面在 render.js，选手线程在 runner.js
 (function (global) {
   'use strict';
 
@@ -17,8 +17,11 @@
     fireCooldown: 20,
     maxBullets: 5,
     ownBulletGrace: 10,   // 发射后这么多帧内不会打中自己
-    maxTicks: 60 * 60,    // 9×6 地图一局最长 60 秒，超时算平局；地图变大按面积加时
+    maxTicks: 60 * 60,    // 9×6 地图一局最长 60 秒；地图变大按面积加时。安全区会在这之前收拢，所以到不了超时平局
     extraOpenRatio: 0.12, // 生成迷宫后额外拆墙的比例，制造环路
+    plazaMaxRatio: 0.3,   // 开阔区最多占全图格子的比例
+    zoneStartRatio: 0.4,  // 一局过了这个比例的时间后，安全区开始收缩
+    zoneGrace: 180,       // 在安全区外累计停留这么多帧就被淘汰
   });
 
   // 4 人以内 9×6，之后每多 2 人加 2 列 1 行，12 人时 17×10
@@ -26,7 +29,13 @@
     const extra = Math.ceil(Math.max(0, n - 4) / 2);
     const cols = 9 + extra * 2, rows = 6 + extra;
     const secs = Math.min(180, Math.round(60 * cols * rows / 54));
-    return { cols, rows, maxTicks: secs * RULES.fps };
+    const maxTicks = secs * RULES.fps;
+    // 安全区从 zoneStart 开始收缩，zoneClose 时缩成一个点；之后所有人都在圈外，最多再过 zoneGrace 帧就全部出局
+    return {
+      cols, rows, maxTicks,
+      zoneStart: Math.round(maxTicks * RULES.zoneStartRatio),
+      zoneClose: maxTicks - RULES.zoneGrace,
+    };
   }
 
   function mulberry32(seed) {
@@ -40,6 +49,32 @@
     };
   }
 
+  // 给选手用的随机数：由本局种子和选手 id 决定，每个选手一条独立的序列。
+  // 这个函数和下面的 zoneRect 会被原样拷进选手线程，不能引用外面的变量
+  function seededRandom(seed, id) {
+    let a = ((seed >>> 0) ^ Math.imul((id | 0) + 1, 0x9E3779B1)) >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // 第 tick 帧的安全区：zoneStart 之前是整张地图，之后朝地图中心匀速收缩，zoneClose 时缩成一个点。
+  // tick 可以是小数（画面插值用）
+  function zoneRect(rules, tick) {
+    let k = 0;
+    if (tick > rules.zoneStart) k = Math.min(1, (tick - rules.zoneStart) / (rules.zoneClose - rules.zoneStart));
+    const hw = rules.width / 2 * (1 - k), hh = rules.height / 2 * (1 - k);
+    return { x: rules.width / 2 - hw, y: rules.height / 2 - hh, w: hw * 2, h: hh * 2 };
+  }
+
+  function insideZone(z, x, y) {
+    return z.w > 0 && z.h > 0 && x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h;
+  }
+
   const OPP = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
   const DELTA = { top: [-1, 0], bottom: [1, 0], left: [0, -1], right: [0, 1] };
   const DIR_ANGLE = { top: -Math.PI / 2, right: 0, bottom: Math.PI / 2, left: Math.PI };
@@ -50,38 +85,135 @@
     cells[r + dr][c + dc][OPP[dir]] = false;
   }
 
-  // cells[r][c] = { top, right, bottom, left }，true 表示这一侧有墙
-  function generateMaze(cols, rows, rng, extraOpenRatio) {
-    const cells = [];
+  // ---- 对称 ----
+  // 地图上下、左右都镜像对称（所以绕中心转 180° 也一样）。四个变换依次是：不动、左右翻、上下翻、两个都翻
+  function symOps(cols, rows) {
+    return [
+      (r, c) => [r, c],
+      (r, c) => [r, cols - 1 - c],
+      (r, c) => [rows - 1 - r, c],
+      (r, c) => [rows - 1 - r, cols - 1 - c],
+    ];
+  }
+  const MIRROR_DIR = [
+    { top: 'top', bottom: 'bottom', left: 'left', right: 'right' },
+    { top: 'top', bottom: 'bottom', left: 'right', right: 'left' },
+    { top: 'bottom', bottom: 'top', left: 'left', right: 'right' },
+    { top: 'bottom', bottom: 'top', left: 'right', right: 'left' },
+  ];
+
+  // 一面内墙用「左/上那一格 + right/bottom」表示。返回它和它所有镜像组成的一组（1、2 或 4 面）
+  function edgeOrbit(r, c, dir, ops, cols) {
+    const r2 = r + (dir === 'bottom' ? 1 : 0), c2 = c + (dir === 'right' ? 1 : 0);
+    const seen = new Set(), out = [];
+    for (const op of ops) {
+      const [ar, ac] = op(r, c), [br, bc] = op(r2, c2);
+      const e = ar === br ? { r: ar, c: Math.min(ac, bc), dir: 'right' } : { r: Math.min(ar, br), c: ac, dir: 'bottom' };
+      const key = (e.r * cols + e.c) * 2 + (e.dir === 'bottom' ? 1 : 0);
+      if (!seen.has(key)) { seen.add(key); out.push(e); }
+    }
+    return out;
+  }
+
+  function shuffle(list, rng) {
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+    return list;
+  }
+
+  // cells[r][c] = { top, right, bottom, left }，true 表示这一侧有墙。
+  // 先挖开阔区，再用「成组拆墙」的办法把全图连通（每次拆一面墙连同它的镜像），最后再随机多拆几组制造环路。
+  // 返回 { cells, plaza }，plaza[r][c] 为 true 表示这一格在开阔区里
+  function generateMaze(cols, rows, rng, R) {
+    const cells = [], plaza = [];
     for (let r = 0; r < rows; r++) {
       const row = [];
       for (let c = 0; c < cols; c++) row.push({ top: true, right: true, bottom: true, left: true });
       cells.push(row);
+      plaza.push(new Array(cols).fill(false));
     }
-    const visited = cells.map(row => row.map(() => false));
-    const sr = Math.floor(rng() * rows), sc = Math.floor(rng() * cols);
-    const stack = [[sr, sc]];
-    visited[sr][sc] = true;
-    while (stack.length) {
-      const [r, c] = stack[stack.length - 1];
-      const nbs = [];
-      for (const dir of ['top', 'right', 'bottom', 'left']) {
-        const nr = r + DELTA[dir][0], nc = c + DELTA[dir][1];
-        if (nr >= 0 && nr < rows && nc >= 0 && nc < cols && !visited[nr][nc]) nbs.push([nr, nc, dir]);
+    const ops = symOps(cols, rows);
+
+    const parent = [];
+    for (let i = 0; i < cols * rows; i++) parent.push(i);
+    const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+    const ends = e => [e.r * cols + e.c, (e.r + (e.dir === 'bottom' ? 1 : 0)) * cols + e.c + (e.dir === 'right' ? 1 : 0)];
+    const open = e => {
+      if (cells[e.r][e.c][e.dir]) openWall(cells, e.r, e.c, e.dir);
+      const [a, b] = ends(e);
+      parent[find(a)] = find(b);
+    };
+
+    // 开阔区：一个矩形范围内的墙全拆掉。连同镜像一起放，放不下（越界、和已有的重叠、超过面积上限）就不放
+    let plazaCells = 0;
+    const maxPlaza = Math.floor(cols * rows * R.plazaMaxRatio);
+    function addPlaza(r0, c0, h, w) {
+      const rects = [], seen = new Set();
+      for (let k = 0; k < 4; k++) {
+        const rr = k & 2 ? rows - r0 - h : r0, cc = k & 1 ? cols - c0 - w : c0;
+        const key = rr * cols + cc;
+        if (!seen.has(key)) { seen.add(key); rects.push([rr, cc]); }
       }
-      if (!nbs.length) { stack.pop(); continue; }
-      const [nr, nc, dir] = nbs[Math.floor(rng() * nbs.length)];
-      openWall(cells, r, c, dir);
-      visited[nr][nc] = true;
-      stack.push([nr, nc]);
+      const mark = new Set();
+      for (const [rr, cc] of rects) {
+        for (let r = rr; r < rr + h; r++) for (let c = cc; c < cc + w; c++) {
+          const key = r * cols + c;
+          if (plaza[r][c] || mark.has(key)) return false;
+          mark.add(key);
+        }
+      }
+      if (plazaCells + mark.size > maxPlaza) return false;
+      for (const [rr, cc] of rects) {
+        for (let r = rr; r < rr + h; r++) for (let c = cc; c < cc + w; c++) {
+          plaza[r][c] = true;
+          if (c < cc + w - 1) open({ r, c, dir: 'right' });
+          if (r < rr + h - 1) open({ r, c, dir: 'bottom' });
+        }
+      }
+      plazaCells += mark.size;
+      return true;
     }
+
+    // 正中央一定有一块：最后的缩圈决战在这里，圈心也就不会落在墙上
+    let cw = cols % 2 ? 3 : 2, ch = rows % 2 ? 3 : 2;
+    if (cols >= 13 && rng() < 0.4) cw += 2;
+    if (rows >= 9 && rng() < 0.3) ch += 2;
+    if (!addPlaza((rows - ch) / 2, (cols - cw) / 2, ch, cw)) addPlaza(Math.floor((rows - 2) / 2), Math.floor((cols - 2) / 2), rows % 2 ? 3 : 2, cols % 2 ? 3 : 2);
+    // 其他位置再随机放几块
+    const want = 1 + Math.floor(rng() * 2) + (cols >= 13 ? 1 : 0);
+    for (let n = 0, tries = 0; n < want && tries < 24; tries++) {
+      const w = rng() < 0.3 ? 3 : 2, h = rng() < 0.3 ? 3 : 2;
+      const r0 = Math.floor(rng() * (rows - h + 1)), c0 = Math.floor(rng() * (cols - w + 1));
+      if (addPlaza(r0, c0, h, w)) n++;
+    }
+
+    // 所有内墙按镜像分组，打乱顺序
+    const orbits = [], done = new Set();
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        if (c < cols - 1 && cells[r][c].right && rng() < extraOpenRatio) openWall(cells, r, c, 'right');
-        if (r < rows - 1 && cells[r][c].bottom && rng() < extraOpenRatio) openWall(cells, r, c, 'bottom');
+        for (const dir of ['right', 'bottom']) {
+          if (dir === 'right' ? c >= cols - 1 : r >= rows - 1) continue;
+          const key = (r * cols + c) * 2 + (dir === 'bottom' ? 1 : 0);
+          if (done.has(key)) continue;
+          const orbit = edgeOrbit(r, c, dir, ops, cols);
+          for (const e of orbit) done.add((e.r * cols + e.c) * 2 + (e.dir === 'bottom' ? 1 : 0));
+          orbits.push(orbit);
+        }
       }
     }
-    return cells;
+    shuffle(orbits, rng);
+    // 这组墙两边还没连通就整组拆掉。已拆的墙始终是对称的，所以看一面就够了，拆完全图一定连通
+    for (const orbit of orbits) {
+      const [a, b] = ends(orbit[0]);
+      if (find(a) !== find(b)) orbit.forEach(open);
+    }
+    for (const orbit of orbits) {
+      const e = orbit[0];
+      if (cells[e.r][e.c][e.dir] && rng() < R.extraOpenRatio) orbit.forEach(open);
+    }
+    return { cells, plaza };
   }
 
   // 把格子墙合并成轴对齐矩形，连续的同一行/列墙合成一段
@@ -139,65 +271,181 @@
     return o;
   }
 
-  function pickSpawns(n, cols, rows, rng) {
-    const all = [];
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) all.push([r, c]);
-    const chosen = [all[Math.floor(rng() * all.length)]];
-    while (chosen.length < n) {
-      let best = null, bestScore = -1;
-      for (const cell of all) {
-        let d = Infinity;
-        for (const ch of chosen) d = Math.min(d, Math.abs(ch[0] - cell[0]) + Math.abs(ch[1] - cell[1]));
-        const score = d + rng() * 0.5;
-        if (score > bestScore) { bestScore = score; best = cell; }
+  // 线段 (x1,y1)-(x2,y2) 是否不碰任何墙（墙按 pad 加粗）
+  function segmentClear(x1, y1, x2, y2, walls, pad) {
+    const dx = x2 - x1, dy = y2 - y1;
+    for (const w of walls) {
+      let t0 = 0, t1 = 1, hit = true;
+      const lo = [w.x - pad, w.y - pad], hi = [w.x + w.w + pad, w.y + w.h + pad];
+      const p = [x1, y1], d = [dx, dy];
+      for (let i = 0; i < 2 && hit; i++) {
+        if (Math.abs(d[i]) < 1e-9) { if (p[i] < lo[i] || p[i] > hi[i]) hit = false; continue; }
+        let a = (lo[i] - p[i]) / d[i], b = (hi[i] - p[i]) / d[i];
+        if (a > b) { const s = a; a = b; b = s; }
+        if (a > t0) t0 = a;
+        if (b < t1) t1 = b;
+        if (t0 > t1) hit = false;
       }
-      chosen.push(best);
+      if (hit) return false;
     }
-    // 打乱，避免某个槽位总拿到第一个出生点
-    for (let i = chosen.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [chosen[i], chosen[j]] = [chosen[j], chosen[i]];
+    return true;
+  }
+
+  // 从 (sr, sc) 出发沿迷宫走到每一格要几步
+  function cellDistances(cells, sr, sc) {
+    const rows = cells.length, cols = cells[0].length;
+    const dist = new Array(rows * cols).fill(-1);
+    const q = [sr * cols + sc];
+    dist[q[0]] = 0;
+    for (let i = 0; i < q.length; i++) {
+      const k = q[i], r = Math.floor(k / cols), c = k % cols, cell = cells[r][c];
+      for (const dir of ['top', 'right', 'bottom', 'left']) {
+        if (cell[dir]) continue;
+        const nk = (r + DELTA[dir][0]) * cols + c + DELTA[dir][1];
+        if (dist[nk] < 0) { dist[nk] = dist[k] + 1; q.push(nk); }
+      }
     }
-    return chosen;
+    return dist;
+  }
+
+  // 出生点按对称成组摆：4 个一组（一格和它的三个镜像），人数除 4 余 2 时再加一对。
+  // 人数是奇数时按多一个人摆，空出一个位子。同一组里的位子条件完全一样。
+  // 随机试若干种摆法，挑彼此离得最远、开局互相看不见的那种。返回 [{ r, c, dir }]，长度 n，顺序已打乱
+  function pickSpawns(n, cols, rows, cells, plaza, walls, rng) {
+    const ops = symOps(cols, rows);
+    const seats = n + (n % 2);
+    const quads = Math.floor(seats / 4), pair = seats % 4 === 2;
+    const cs = RULES.cellSize;
+    const prefer = list => { const f = list.filter(([r, c]) => !plaza[r][c]); return f.length ? f : list; };
+    const quadCells = [];
+    for (let r = 0; r < Math.floor(rows / 2); r++) for (let c = 0; c < Math.floor(cols / 2); c++) quadCells.push([r, c]);
+    const allCells = [];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) allCells.push([r, c]);
+    const quadPool = prefer(quadCells), pairPool = prefer(allCells);
+    const pick = list => list[Math.floor(rng() * list.length)];
+
+    let best = null, bestScore = -Infinity;
+    for (let trial = 0; trial < 80; trial++) {
+      const spots = [], used = new Set();
+      let ok = true;
+      const put = (r, c, k) => {
+        const [rr, cc] = ops[k](r, c);
+        if (used.has(rr * cols + cc)) { ok = false; return; }
+        used.add(rr * cols + cc);
+        spots.push({ r: rr, c: cc, rep: [r, c], op: k });
+      };
+      // 每组先随便抽几个候选，留下离已有位子（包括自己的镜像）最远的那个
+      const farthest = (pool, kinds) => {
+        let got = null, gotD = -1;
+        for (let i = 0; i < 5; i++) {
+          const [r, c] = pick(pool);
+          const mine = kinds.map(k => ops[k](r, c));
+          let d = Infinity;
+          mine.forEach((a, x) => {
+            for (const s of spots) d = Math.min(d, Math.abs(s.r - a[0]) + Math.abs(s.c - a[1]));
+            for (let y = x + 1; y < mine.length; y++) d = Math.min(d, Math.abs(mine[y][0] - a[0]) + Math.abs(mine[y][1] - a[1]));
+          });
+          if (d > gotD) { gotD = d; got = [r, c]; }
+        }
+        return got;
+      };
+      for (let q = 0; q < quads && ok; q++) {
+        const [r, c] = farthest(quadPool, [0, 1, 2, 3]);
+        for (let k = 0; k < 4 && ok; k++) put(r, c, k);
+      }
+      if (pair && ok) {
+        const k = 1 + Math.floor(rng() * 3);
+        const [r, c] = farthest(pairPool, [0, k]);
+        put(r, c, 0);
+        if (ok) put(r, c, k);
+      }
+      if (!ok) continue;
+      // 评分：最近的两个位子沿迷宫要走几步，加上直线隔几格（隔一堵墙贴着出生也不好），开局互相看得见的重罚
+      let minPath = Infinity, minLine = Infinity, sees = 0;
+      for (let i = 0; i < spots.length; i++) {
+        const a = spots[i], dist = cellDistances(cells, a.r, a.c);
+        for (let j = i + 1; j < spots.length; j++) {
+          const b = spots[j];
+          minPath = Math.min(minPath, dist[b.r * cols + b.c]);
+          minLine = Math.min(minLine, Math.abs(a.r - b.r) + Math.abs(a.c - b.c));
+          if (segmentClear((a.c + 0.5) * cs, (a.r + 0.5) * cs, (b.c + 0.5) * cs, (b.r + 0.5) * cs, walls, RULES.bulletRadius)) sees++;
+        }
+      }
+      const score = minPath + minLine * 3 - sees * 50;
+      if (score > bestScore) { bestScore = score; best = spots; }
+    }
+    if (!best) {
+      // 几乎不会发生：试的摆法全都撞了位子。退回逐格摆
+      best = allCells.slice(0, seats).map(([r, c]) => ({ r, c, rep: [r, c], op: 0 }));
+    }
+    // 初始朝向：每组挑一个通的方向，镜像位子朝镜像方向
+    const dirOf = new Map();
+    for (const s of best) {
+      const key = s.rep[0] * cols + s.rep[1];
+      if (!dirOf.has(key)) {
+        const openDirs = ['top', 'right', 'bottom', 'left'].filter(d => !cells[s.rep[0]][s.rep[1]][d]);
+        dirOf.set(key, openDirs.length ? openDirs[Math.floor(rng() * openDirs.length)] : 'right');
+      }
+      s.dir = MIRROR_DIR[s.op][dirOf.get(key)];
+    }
+    // 打乱，谁坐哪个位子、奇数人时空哪个位子都是随机的
+    return shuffle(best, rng).slice(0, n);
   }
 
   // players: [{ id, name, color, decide, stats }]
-  function createRound(players, seed) {
+  // info（可以不给）: { round: 第几局（从 1 开始）, totalRounds, last: 上一局的 roundResults() }
+  function createRound(players, seed, info) {
     const R = RULES;
-    const { cols, rows, maxTicks } = mapSizeFor(players.length);
+    const { cols, rows, maxTicks, zoneStart, zoneClose } = mapSizeFor(players.length);
     const rng = mulberry32(seed);
-    const cells = generateMaze(cols, rows, rng, R.extraOpenRatio);
+    const { cells, plaza } = generateMaze(cols, rows, rng, R);
     const walls = buildWallRects(cells, R.cellSize, R.wallThickness);
-    const spawns = pickSpawns(players.length, cols, rows, rng);
+    const spawns = pickSpawns(players.length, cols, rows, cells, plaza, walls, rng);
     const tanks = players.map((p, i) => {
-      const [r, c] = spawns[i];
-      const open = ['top', 'right', 'bottom', 'left'].filter(d => !cells[r][c][d]);
-      const dir = open.length ? open[Math.floor(rng() * open.length)] : 'right';
+      const s = spawns[i];
       return {
         id: p.id, name: p.name, color: p.color, player: p,
-        x: (c + 0.5) * R.cellSize, y: (r + 0.5) * R.cellSize,
-        angle: DIR_ANGLE[dir], alive: true, cooldown: 0, memory: {},
+        x: (s.c + 0.5) * R.cellSize, y: (s.r + 0.5) * R.cellSize,
+        angle: DIR_ANGLE[s.dir], alive: true, cooldown: 0, memory: {},
+        zoneTicks: 0, kills: 0, killedBy: null, random: seededRandom(seed, p.id),
       };
     });
     const shared = deepFreeze({
       walls: walls.map(w => ({ ...w })),
       maze: { cols, rows, cellSize: R.cellSize, cells: JSON.parse(JSON.stringify(cells)) },
-      rules: { ...R, cols, rows, maxTicks, width: cols * R.cellSize, height: rows * R.cellSize },
+      rules: { ...R, cols, rows, maxTicks, zoneStart, zoneClose, width: cols * R.cellSize, height: rows * R.cellSize },
     });
-    return { seed, tick: 0, maxTicks, cols, rows, cells, walls, tanks, bullets: [], nextBulletId: 1, events: [], over: false, winnerId: null, shared };
+    info = info || {};
+    return {
+      seed, tick: 0, maxTicks, cols, rows, cells, plaza, walls, tanks, bullets: [], nextBulletId: 1, events: [],
+      over: false, winnerId: null, shared,
+      info: { round: info.round || 1, totalRounds: info.totalRounds || 1, last: info.last || null },
+    };
+  }
+
+  // 这一局每个选手的结果，下一局通过 state.lastResult 告诉选手。skipped 为 true 时按没发生过算（手动跳过的局）
+  function roundResults(round, skipped) {
+    const out = {};
+    for (const t of round.tanks) {
+      out[t.id] = skipped
+        ? { winnerId: null, survived: true, killerId: null, kills: 0 }
+        : { winnerId: round.winnerId, survived: t.alive, killerId: t.killedBy, kills: t.kills };
+    }
+    return out;
   }
 
   function buildState(round, me) {
     const own = round.bullets.filter(b => b.ownerId === me.id).length;
+    const p = me.player, info = round.info;
     return {
       tick: round.tick,
       maxTicks: round.maxTicks,
       me: {
         id: me.id, name: me.name, x: me.x, y: me.y, angle: me.angle,
-        cooldown: me.cooldown, bulletsLeft: RULES.maxBullets - own,
+        cooldown: me.cooldown, bulletsLeft: RULES.maxBullets - own, zoneTicks: me.zoneTicks,
       },
       enemies: round.tanks.filter(t => t.alive && t !== me)
-        .map(t => ({ id: t.id, name: t.name, x: t.x, y: t.y, angle: t.angle })),
+        .map(t => ({ id: t.id, name: t.name, x: t.x, y: t.y, angle: t.angle, zoneTicks: t.zoneTicks })),
       bullets: round.bullets.map(b => ({
         x: b.x, y: b.y, vx: b.vx, vy: b.vy, ownerId: b.ownerId, age: b.age, ttl: RULES.bulletLife - b.age,
       })),
@@ -205,6 +453,12 @@
       maze: round.shared.maze,
       rules: round.shared.rules,
       memory: me.memory,
+      zone: zoneRect(round.shared.rules, round.tick),
+      random: me.random,
+      matchMemory: p.matchMemory || (p.matchMemory = {}),
+      round: info.round,
+      totalRounds: info.totalRounds,
+      lastResult: (info.last && info.last[me.id]) || null,
     };
   }
 
@@ -236,30 +490,30 @@
   }
 
   // ---- 选手线程用：把一帧的动态数据压成一个 Float64Array，线程里再还原成 state ----
-  // 布局：seq, tick, 坦克数, [id, x, y, angle, cooldown]..., 子弹数, [x, y, vx, vy, ownerId, age]...
+  // 布局：seq, tick, 坦克数, [id, x, y, angle, cooldown, zoneTicks]..., 子弹数, [x, y, vx, vy, ownerId, age]...
   function packTick(round, alive, seq) {
     const nb = round.bullets.length;
-    const f = new Float64Array(4 + alive.length * 5 + nb * 6);
+    const f = new Float64Array(4 + alive.length * 6 + nb * 6);
     let o = 0;
     f[o++] = seq; f[o++] = round.tick; f[o++] = alive.length;
-    for (const t of alive) { f[o++] = t.id; f[o++] = t.x; f[o++] = t.y; f[o++] = t.angle; f[o++] = t.cooldown; }
+    for (const t of alive) { f[o++] = t.id; f[o++] = t.x; f[o++] = t.y; f[o++] = t.angle; f[o++] = t.cooldown; f[o++] = t.zoneTicks; }
     f[o++] = nb;
     for (const b of round.bullets) { f[o++] = b.x; f[o++] = b.y; f[o++] = b.vx; f[o++] = b.vy; f[o++] = b.ownerId; f[o++] = b.age; }
     return f;
   }
 
-  // 结果要和 buildState 完全一样（字段、顺序、数值）。这个函数会被原样拷进选手线程，不能引用外面的变量
-  // c: { meId, names: { id: name }, shared: { walls, maze, rules }, memory }
+  // 结果要和 buildState 完全一样（字段、顺序、数值）。这个函数会被原样拷进选手线程，除了 zoneRect 不能引用外面的东西
+  // c: { meId, names: { id: name }, shared: { walls, maze, rules }, memory, random, matchMemory, round, totalRounds, lastResult }
   function unpackState(f, c) {
     const rules = c.shared.rules;
     let o = 1;
     const tick = f[o++], nt = f[o++];
     let me = null;
     const enemies = [];
-    for (let i = 0; i < nt; i++, o += 5) {
+    for (let i = 0; i < nt; i++, o += 6) {
       const id = f[o];
-      if (id === c.meId) me = { id, name: c.names[id], x: f[o + 1], y: f[o + 2], angle: f[o + 3], cooldown: f[o + 4], bulletsLeft: 0 };
-      else enemies.push({ id, name: c.names[id], x: f[o + 1], y: f[o + 2], angle: f[o + 3] });
+      if (id === c.meId) me = { id, name: c.names[id], x: f[o + 1], y: f[o + 2], angle: f[o + 3], cooldown: f[o + 4], bulletsLeft: 0, zoneTicks: f[o + 5] };
+      else enemies.push({ id, name: c.names[id], x: f[o + 1], y: f[o + 2], angle: f[o + 3], zoneTicks: f[o + 5] });
     }
     const nb = f[o++];
     const bullets = [];
@@ -273,6 +527,8 @@
     return {
       tick, maxTicks: rules.maxTicks, me, enemies, bullets,
       walls: c.shared.walls, maze: c.shared.maze, rules, memory: c.memory,
+      zone: zoneRect(rules, tick), random: c.random, matchMemory: c.matchMemory,
+      round: c.round, totalRounds: c.totalRounds, lastResult: c.lastResult,
     };
   }
 
@@ -364,6 +620,8 @@
           if (t.id === b.ownerId && b.age <= R.ownBulletGrace) continue;
           if (Math.hypot(t.x - b.x, t.y - b.y) < R.tankRadius + R.bulletRadius) {
             t.alive = false;
+            t.killedBy = b.ownerId;
+            if (b.ownerId !== t.id) { const k = round.tanks.find(o => o.id === b.ownerId); if (k) k.kills++; }
             // bulletId、x、y 只给画面用（子弹飞到哪里打中的）
             round.events.push({ type: 'kill', tick: round.tick, killerId: b.ownerId, victimId: t.id, bulletId: b.id, x: b.x, y: b.y });
             gone = true;
@@ -376,11 +634,27 @@
     round.bullets = survivors;
     round.tick++;
 
+    // 缩圈：这一帧结束时还在安全区外的，圈外计时加一；累计到上限就淘汰，不算任何人的击杀。
+    // 用的是下一帧选手会看到的那个圈，所以选手看到自己在 state.zone 外时，计时确实正在涨
+    let zoned = false;
+    if (round.tick > round.shared.rules.zoneStart) {
+      const zone = zoneRect(round.shared.rules, round.tick);
+      for (const t of round.tanks) {
+        if (!t.alive || insideZone(zone, t.x, t.y)) continue;
+        if (++t.zoneTicks >= R.zoneGrace) {
+          t.alive = false;
+          zoned = true;
+          round.events.push({ type: 'zone', tick: round.tick - 1, victimId: t.id });
+        }
+      }
+    }
+
     const left = round.tanks.filter(t => t.alive);
     if (left.length <= 1) {
       round.over = true;
       round.winnerId = left.length === 1 ? left[0].id : null;
-      round.events.push({ type: 'end', tick: round.tick, winnerId: round.winnerId, reason: 'elimination' });
+      // 没人活下来：最后是被圈一起收走的记 zone，否则是同归于尽
+      round.events.push({ type: 'end', tick: round.tick, winnerId: round.winnerId, reason: left.length === 0 && zoned ? 'zone' : 'elimination' });
     } else if (round.tick >= round.maxTicks) {
       round.over = true;
       round.events.push({ type: 'end', tick: round.tick, winnerId: null, reason: 'timeout' });
@@ -391,7 +665,7 @@
   function snapshot(round) {
     return {
       tick: round.tick,
-      tanks: round.tanks.map(t => ({ x: t.x, y: t.y, angle: t.angle, alive: t.alive })),
+      tanks: round.tanks.map(t => ({ x: t.x, y: t.y, angle: t.angle, alive: t.alive, zoneTicks: t.zoneTicks })),
       bullets: round.bullets.map(b => ({ id: b.id, x: b.x, y: b.y, ownerId: b.ownerId })),
     };
   }
@@ -411,5 +685,6 @@
   global.TankArena = {
     RULES, MAX_PLAYERS, mapSizeFor, compileBot, createRound, stepRound, advanceRound, forfeitTank,
     snapshot, packTick, unpackState, buildState, callBot, deepFreeze, toUnit, normAngle,
+    zoneRect, insideZone, seededRandom, roundResults, segmentClear, cellDistances,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

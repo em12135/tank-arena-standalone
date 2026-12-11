@@ -1,4 +1,4 @@
-// 画面：迷宫、坦克、带拖尾的子弹、爆炸、击杀提示、决胜慢放的遮罩。
+// 画面：迷宫、安全区、坦克、带拖尾的子弹、爆炸、击杀提示、决胜慢放的遮罩。
 // 这里的一切只影响显示，不碰模拟数据，随机数也是自己的，不会改变对局结果。
 (function (global) {
   'use strict';
@@ -65,7 +65,22 @@
     return fx;
   }
 
-  function drawTank(ctx, info, x, y, angle, alive, nameSize) {
+  // danger：0 到 1，圈外计时用掉了多少。大于 0 时在坦克外面画一圈红色倒计时
+  function drawTank(ctx, info, x, y, angle, alive, nameSize, danger, minX, maxX) {
+    if (alive && danger > 0) {
+      ctx.save();
+      ctx.strokeStyle = '#c62828';
+      ctx.globalAlpha = 0.25;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(x, y, 17, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 0.95;
+      ctx.beginPath();
+      ctx.arc(x, y, 17, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, 1 - danger));
+      ctx.stroke();
+      ctx.restore();
+    }
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
@@ -105,7 +120,13 @@
     ctx.fillStyle = '#222';
     ctx.font = nameSize + 'px ' + FONT;
     ctx.textAlign = 'center';
-    ctx.fillText(info.name, x, y - 13 - nameSize * 0.5);
+    // 名字长、坦克又贴着地图边的时候，把名字往里挪，不让它伸出画面
+    let nx = x;
+    if (maxX > minX) {
+      const half = ctx.measureText(info.name).width / 2;
+      if (half * 2 < maxX - minX) nx = Math.max(minX + half, Math.min(maxX - half, x));
+    }
+    ctx.fillText(info.name, nx, y - 13 - nameSize * 0.5);
     ctx.restore();
   }
 
@@ -292,6 +313,7 @@
   //   frameAt(tick),        // 取更早的快照，画拖尾用，可以没有
   //   hits,                 // Map：这一步里打中坦克的子弹 id → 命中点，可以没有
   //   lethal,               // Set：决定胜负的子弹 id，可以没有
+  //   zone,                 // { x, y, w, h, grace }：已经开始收缩的安全区，没开始缩就不给
   //   fx,                   // createFx() 的结果，可以没有
   //   pxScale,              // 画布上 1 个 CSS 像素等于多少地图单位，用来让文字大小不随地图缩放变化
   // }
@@ -336,17 +358,37 @@
     ctx.fillStyle = '#34342f';
     for (const w of scene.walls) ctx.fillRect(w.x, w.y, w.w, w.h);
 
+    // 安全区：圈外罩一层红，圈边画一条会动的虚线
+    const zone = scene.zone || null;
+    if (zone) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(198,40,40,0.16)';
+      ctx.beginPath();
+      ctx.rect(0, 0, W, H);
+      if (zone.w > 0 && zone.h > 0) ctx.rect(zone.x, zone.y, zone.w, zone.h);
+      ctx.fill('evenodd');
+      if (zone.w > 0 && zone.h > 0) {
+        ctx.strokeStyle = 'rgba(198,40,40,0.85)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([10, 7]);
+        ctx.lineDashOffset = fx ? -fx.clock / 40 : 0;
+        ctx.strokeRect(zone.x, zone.y, zone.w, zone.h);
+      }
+      ctx.restore();
+    }
+
     const colors = new Map(scene.tanks.map(t => [t.id, t.color]));
     const colorOf = id => colors.get(id) || '#1d1d1b';
     const nameSize = Math.max(12, 11 * px);
     const pose = i => {
       const ta = a.tanks[i], tb = b && b.tanks[i];
       if (!tb || k === 0) return ta;
-      return { x: lerp(ta.x, tb.x, k), y: lerp(ta.y, tb.y, k), angle: ta.angle + TA.normAngle(tb.angle - ta.angle) * k, alive: ta.alive };
+      return { x: lerp(ta.x, tb.x, k), y: lerp(ta.y, tb.y, k), angle: ta.angle + TA.normAngle(tb.angle - ta.angle) * k, alive: ta.alive, zoneTicks: ta.zoneTicks };
     };
-    scene.tanks.forEach((t, i) => { const p = pose(i); if (!p.alive) drawTank(ctx, t, p.x, p.y, p.angle, false, nameSize); });
+    const danger = p => (zone && zone.grace && p.zoneTicks > 0 ? Math.min(1, p.zoneTicks / zone.grace) : 0);
+    scene.tanks.forEach((t, i) => { const p = pose(i); if (!p.alive) drawTank(ctx, t, p.x, p.y, p.angle, false, nameSize, 0, 2 - margin, W + margin - 2); });
     drawBullets(ctx, scene, colorOf);
-    scene.tanks.forEach((t, i) => { const p = pose(i); if (p.alive) drawTank(ctx, t, p.x, p.y, p.angle, true, nameSize); });
+    scene.tanks.forEach((t, i) => { const p = pose(i); if (p.alive) drawTank(ctx, t, p.x, p.y, p.angle, true, nameSize, danger(p), 2 - margin, W + margin - 2); });
     if (fx) drawBooms(ctx, fx);
     ctx.restore();
 
