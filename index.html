@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>迷宫坦克 · 模型对战场</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px 20px 40px;
+    font: 14px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: #e9e8e2; color: #222;
+  }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(340px, 440px); gap: 20px; align-items: start; }
+  .panel { background: #fff; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  /* 尽量占满左栏，但整张图要留在一屏之内，--ar 是宽高比，由脚本设置 */
+  canvas { display: block; width: min(100%, max(360px, calc((100vh - 200px) * var(--ar, 1.45)))); height: auto; margin: 0 auto; border-radius: 6px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 10px; }
+  .controls label { display: flex; align-items: center; gap: 4px; }
+  input[type=number] { width: 80px; }
+  button { padding: 5px 12px; border: 1px solid #bbb; border-radius: 5px; background: #f7f7f5; cursor: pointer; font: inherit; }
+  button.primary { background: #2f6f3e; border-color: #2f6f3e; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { margin-top: 8px; font-weight: 600; min-height: 21px; }
+  .score { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid #eee; }
+  .score:last-child { border-bottom: none; }
+  .dot { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+  .score .name { font-weight: 600; min-width: 90px; }
+  .score .meta { color: #666; font-size: 12px; }
+  .score .err { color: #b3261e; font-size: 12px; word-break: break-all; }
+  #log { margin: 0; padding-left: 18px; max-height: 220px; overflow: auto; font-size: 13px; color: #444; }
+  .slot { border: 1px solid #ddd; border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; }
+  .slot.off { opacity: .55; }
+  .slot-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+  .slot-head input[type=text] { width: 120px; }
+  .slot-head input[type=color] { width: 32px; height: 24px; padding: 0; border: none; background: none; }
+  textarea { width: 100%; font: 12px/1.45 Consolas, "Courier New", monospace; border: 1px solid #ccc; border-radius: 4px; padding: 6px; resize: vertical; }
+  .slot-head .del { margin-left: auto; padding: 2px 8px; color: #8a2a22; }
+  .slots-foot { display: flex; align-items: center; gap: 10px; }
+  .slot textarea { height: 170px; }
+  .slot .err { color: #b3261e; font-size: 12px; margin-top: 4px; white-space: pre-wrap; }
+  #prompt { height: 300px; }
+  .hint { color: #666; font-size: 12px; }
+  @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>迷宫坦克 · 模型对战场</h1>
+<div class="layout">
+  <div>
+    <div class="panel">
+      <canvas id="cv"></canvas>
+      <div class="controls">
+        <button id="btnStart" class="primary">开始比赛</button>
+        <button id="btnPause" disabled>暂停</button>
+        <button id="btnSkip" disabled>跳过本局</button>
+        <label>速度
+          <select id="speed">
+            <option value="0.25">0.25x</option>
+            <option value="0.5" selected>0.5x</option>
+            <option value="1">1x</option>
+            <option value="2">2x</option>
+            <option value="4">4x</option>
+            <option value="8">8x</option>
+            <option value="16">16x</option>
+          </select>
+        </label>
+        <label>局数 <input id="rounds" type="number" min="1" max="999" value="10"></label>
+        <label>种子 <input id="seed" type="number" value="2026"></label>
+      </div>
+      <div id="status"></div>
+    </div>
+    <div class="panel">
+      <div id="scores"></div>
+    </div>
+    <div class="panel">
+      <strong>战报</strong>
+      <ol id="log" reversed></ol>
+    </div>
+  </div>
+
+  <div>
+    <div class="panel">
+      <strong>参赛选手</strong>
+      <div class="hint">勾选的选手参赛（2 到 12 个），人越多地图越大。把各模型写的代码贴进去；代码在本页主线程执行，死循环会卡死页面，贴之前扫一眼。内容会自动存到浏览器本地。</div>
+      <div id="slots" style="margin-top:8px"></div>
+      <div class="slots-foot">
+        <button id="btnAdd">+ 添加选手</button>
+        <span class="hint" id="slotCount"></span>
+      </div>
+    </div>
+    <div class="panel">
+      <details>
+        <summary><strong>发给模型的提示词</strong>（每个模型用同一份）</summary>
+        <textarea id="prompt" readonly></textarea>
+        <button id="btnCopy" style="margin-top:6px">复制提示词</button>
+      </details>
+    </div>
+  </div>
+</div>
+
+<script src="engine.js"></script>
+<script src="bots.js"></script>
+<script>
+(function () {
+  'use strict';
+  const { RULES, MAX_PLAYERS, mapSizeFor, compileBot, createRound, stepRound, drawRound } = TankArena;
+  const MARGIN = 24;
+  const STORE_KEY = 'tank-arena-slots-v1';
+  const PALETTE = ['#3a8a4a', '#7b4fc9', '#d0632b', '#2f6fb5', '#c2366b', '#b08a12',
+    '#1f8f8a', '#6b4a2b', '#e05a47', '#5b6b7a', '#8bb22f', '#9c3fb0'];
+  const DEFAULT_SLOTS = [
+    { name: '追踪者', color: PALETTE[0], enabled: true, code: SAMPLE_BOTS.hunter },
+    { name: '游荡者', color: PALETTE[1], enabled: true, code: SAMPLE_BOTS.wanderer },
+  ];
+
+  const $ = id => document.getElementById(id);
+  const cv = $('cv'), ctx = cv.getContext('2d');
+  let W = 0, H = 0, bufW = 0, bufH = 0;
+
+  function fitCanvas(round) {
+    const w = (round ? round.cols : 9) * RULES.cellSize + MARGIN * 2;
+    const h = (round ? round.rows : 6) * RULES.cellSize + MARGIN * 2;
+    if (w !== W || h !== H) {
+      W = w; H = h;
+      cv.style.aspectRatio = W + ' / ' + H;
+      cv.style.setProperty('--ar', W / H);
+    }
+    // 像素数跟着实际显示大小走，画布被拉大时不发糊
+    const dpr = window.devicePixelRatio || 1;
+    const pw = Math.round((cv.clientWidth || W) * dpr), ph = Math.round(pw * H / W);
+    if (pw !== bufW || ph !== bufH) { bufW = pw; bufH = ph; cv.width = pw; cv.height = ph; }
+    ctx.setTransform(pw / W, 0, 0, pw / W, 0, 0);
+  }
+
+  // ---------- 选手槽 ----------
+  let slots = loadSlots();
+  const slotEls = [];
+
+  function loadSlots() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORE_KEY));
+      if (Array.isArray(saved) && saved.length) return saved;
+    } catch (e) { /* 存储坏了就用默认 */ }
+    return DEFAULT_SLOTS.map(s => ({ ...s }));
+  }
+
+  function isUntouched(code) {
+    return !code.trim() || Object.values(SAMPLE_BOTS).includes(code);
+  }
+
+  function addSlot() {
+    if (slots.length >= MAX_PLAYERS) return;
+    const used = new Set(slots.map(s => s.color.toLowerCase()));
+    const color = PALETTE.find(c => !used.has(c)) || PALETTE[slots.length % PALETTE.length];
+    let n = slots.length + 1;
+    while (slots.some(s => s.name === '选手 ' + n)) n++;
+    slots.push({ name: '选手 ' + n, color, enabled: true, code: SAMPLE_BOTS.empty });
+    saveSlots();
+    renderSlots();
+    refreshPreview();
+    const last = slotEls[slotEls.length - 1];
+    last.scrollIntoView({ block: 'nearest' });
+    last.querySelector('.nm').select();
+  }
+
+  function removeSlot(i) {
+    const s = slots[i];
+    if (!isUntouched(s.code) && !confirm('删除「' + s.name + '」？贴进去的代码也会一起删掉。')) return;
+    slots.splice(i, 1);
+    saveSlots();
+    renderSlots();
+    refreshPreview();
+  }
+  function saveSlots() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(slots)); } catch (e) { /* file:// 下个别浏览器不让存 */ }
+  }
+
+  function renderSlots() {
+    const box = $('slots');
+    box.innerHTML = '';
+    slotEls.length = 0;
+    slots.forEach((s, i) => {
+      const el = document.createElement('div');
+      el.className = 'slot' + (s.enabled ? '' : ' off');
+      el.innerHTML =
+        '<div class="slot-head">' +
+          '<input type="checkbox" class="en">' +
+          '<input type="text" class="nm" maxlength="16">' +
+          '<input type="color" class="cl">' +
+          '<select class="preset"><option value="">载入示例…</option>' +
+            '<option value="hunter">追踪者</option><option value="wanderer">游荡者</option><option value="empty">空模板</option></select>' +
+          '<button class="del" title="删除这个选手">删除</button>' +
+        '</div>' +
+        '<textarea class="code" spellcheck="false"></textarea>' +
+        '<div class="err"></div>';
+      const q = sel => el.querySelector(sel);
+      q('.en').checked = s.enabled;
+      q('.nm').value = s.name;
+      q('.cl').value = s.color;
+      q('.code').value = s.code;
+      q('.en').onchange = e => { s.enabled = e.target.checked; el.classList.toggle('off', !s.enabled); saveSlots(); updateSlotCount(); refreshPreview(); };
+      q('.nm').oninput = e => { s.name = e.target.value; saveSlots(); refreshPreview(); };
+      q('.cl').oninput = e => { s.color = e.target.value; saveSlots(); refreshPreview(); };
+      q('.code').oninput = e => { s.code = e.target.value; q('.err').textContent = ''; saveSlots(); };
+      q('.preset').onchange = e => {
+        const key = e.target.value;
+        e.target.value = '';
+        if (!key) return;
+        if (!isUntouched(s.code) && !confirm('覆盖这个槽位当前的代码？')) return;
+        s.code = SAMPLE_BOTS[key];
+        q('.code').value = s.code;
+        q('.err').textContent = '';
+        saveSlots();
+      };
+      q('.del').onclick = () => removeSlot(i);
+      box.appendChild(el);
+      slotEls[i] = el;
+    });
+    $('btnAdd').disabled = slots.length >= MAX_PLAYERS;
+    updateSlotCount();
+  }
+
+  function updateSlotCount() {
+    const n = slots.filter(s => s.enabled).length;
+    const { cols, rows } = mapSizeFor(Math.max(n, 2));
+    $('slotCount').textContent = '共 ' + slots.length + ' 个，参赛 ' + n + ' 个 · 地图 ' + cols + '×' + rows + ' 格' +
+      (slots.length >= MAX_PLAYERS ? ' · 已到上限 ' + MAX_PLAYERS : '');
+  }
+
+  // ---------- 比赛流程 ----------
+  let match = null;
+  let preview = null;
+  let running = false;
+
+  function enabledSlots() {
+    return slots.map((s, i) => ({ s, i })).filter(x => x.s.enabled);
+  }
+
+  function makePlayers(withCode) {
+    const list = enabledSlots();
+    const players = [];
+    let ok = true;
+    list.forEach(({ s, i }, n) => {
+      let decide = null;
+      const errBox = slotEls[i].querySelector('.err');
+      if (withCode) {
+        try {
+          decide = compileBot(s.code);
+          errBox.textContent = '';
+        } catch (e) {
+          errBox.textContent = '加载失败：' + e.message;
+          ok = false;
+        }
+      }
+      players.push({
+        id: n + 1, slot: i, name: (s.name || '选手 ' + (i + 1)).trim(), color: s.color, decide,
+        stats: { errors: 0, lastError: '', calls: 0, totalMs: 0, maxMs: 0 },
+      });
+    });
+    return ok ? players : null;
+  }
+
+  function seedFor(roundIndex) {
+    const base = Number($('seed').value) || 0;
+    return (base * 1000003 + roundIndex * 7919) >>> 0;
+  }
+
+  function refreshPreview() {
+    if (match) return;
+    const players = makePlayers(false);
+    preview = players.length ? createRound(players, seedFor(0)) : null;
+    $('status').textContent = players.length < 2 ? '至少勾选 2 个选手' : '准备就绪，点「开始比赛」';
+  }
+
+  function startMatch() {
+    if (enabledSlots().length < 2) { $('status').textContent = '至少勾选 2 个选手'; return; }
+    const players = makePlayers(true);
+    if (!players) { $('status').textContent = '有选手的代码加载失败，看右侧红字'; return; }
+    match = {
+      players,
+      totalRounds: Math.max(1, Math.min(999, Number($('rounds').value) || 1)),
+      roundIndex: 0,
+      wins: {}, kills: {}, selfKills: {}, draws: 0,
+      round: null, pauseUntil: 0, finished: false,
+    };
+    players.forEach(p => { match.wins[p.id] = 0; match.kills[p.id] = 0; match.selfKills[p.id] = 0; });
+    $('log').innerHTML = '';
+    match.round = createRound(players, seedFor(0));
+    stepAcc = 0; blend = 1;
+    running = true;
+    $('btnPause').disabled = false;
+    $('btnSkip').disabled = false;
+    $('btnPause').textContent = '暂停';
+    $('btnStart').textContent = '重新开始';
+    log('第 1 局开始');
+  }
+
+  function nameOf(id) {
+    const p = match.players.find(p => p.id === id);
+    return p ? p.name : '?';
+  }
+
+  function log(text) {
+    const li = document.createElement('li');
+    li.textContent = text;
+    const ol = $('log');
+    ol.insertBefore(li, ol.firstChild);
+    while (ol.children.length > 200) ol.removeChild(ol.lastChild);
+  }
+
+  function drainEvents() {
+    const r = match.round;
+    for (const ev of r.events.splice(0)) {
+      const t = (ev.tick / RULES.fps).toFixed(1) + 's';
+      if (ev.type === 'kill') {
+        if (ev.killerId === ev.victimId) {
+          match.selfKills[ev.victimId]++;
+          log('[' + t + '] ' + nameOf(ev.victimId) + ' 被自己的反弹子弹击毁');
+        } else {
+          match.kills[ev.killerId]++;
+          log('[' + t + '] ' + nameOf(ev.killerId) + ' 击毁了 ' + nameOf(ev.victimId));
+        }
+      } else if (ev.type === 'end') {
+        const n = match.roundIndex + 1;
+        if (ev.winnerId != null) {
+          match.wins[ev.winnerId]++;
+          log('第 ' + n + ' 局：' + nameOf(ev.winnerId) + ' 获胜');
+        } else {
+          match.draws++;
+          log('第 ' + n + ' 局：平局（' + (ev.reason === 'timeout' ? '超时' : '同归于尽') + '）');
+        }
+      }
+    }
+  }
+
+  function nextRound() {
+    match.roundIndex++;
+    if (match.roundIndex >= match.totalRounds) {
+      match.finished = true;
+      running = false;
+      $('btnPause').disabled = true;
+      $('btnSkip').disabled = true;
+      const best = Math.max(...match.players.map(p => match.wins[p.id]));
+      const top = match.players.filter(p => match.wins[p.id] === best);
+      const msg = top.length === 1 ? '比赛结束，冠军：' + top[0].name + '（' + best + ' 胜）' : '比赛结束，并列第一：' + top.map(p => p.name).join('、');
+      log(msg);
+      return;
+    }
+    match.round = createRound(match.players, seedFor(match.roundIndex));
+    log('第 ' + (match.roundIndex + 1) + ' 局开始');
+  }
+
+  function skipRound() {
+    if (!match || match.finished) return;
+    if (!match.round.over) {
+      match.round.over = true;
+      match.draws++;
+      log('第 ' + (match.roundIndex + 1) + ' 局：手动跳过，记平局');
+    }
+    match.pauseUntil = 0;
+  }
+
+  // ---------- 显示 ----------
+  function statusText() {
+    if (!match) return null;
+    if (match.finished) return '比赛结束';
+    const r = match.round;
+    const head = '第 ' + (match.roundIndex + 1) + ' / ' + match.totalRounds + ' 局 · ' + (r.tick / RULES.fps).toFixed(1) + 's';
+    if (r.over) return head + ' · 本局结束，马上下一局';
+    return head + (running ? '' : ' · 已暂停');
+  }
+
+  function renderScores() {
+    const box = $('scores');
+    if (!match) {
+      box.innerHTML = '<span class="hint">比赛开始后这里显示胜场、击杀和 bot 的运行情况</span>';
+      return;
+    }
+    const rows = match.players.slice().sort((a, b) => match.wins[b.id] - match.wins[a.id]).map(p => {
+      const st = p.stats;
+      const avg = st.calls ? (st.totalMs / st.calls).toFixed(2) : '0';
+      const div = document.createElement('div');
+      div.className = 'score';
+      div.innerHTML =
+        '<span class="dot"></span><span class="name"></span>' +
+        '<span>胜 <b class="w"></b></span><span>击杀 <b class="k"></b></span><span>自杀 <b class="s"></b></span>' +
+        '<span class="meta"></span>';
+      div.querySelector('.dot').style.background = p.color;
+      div.querySelector('.name').textContent = p.name;
+      div.querySelector('.w').textContent = match.wins[p.id];
+      div.querySelector('.k').textContent = match.kills[p.id];
+      div.querySelector('.s').textContent = match.selfKills[p.id];
+      div.querySelector('.meta').textContent = '平均 ' + avg + 'ms / 最慢 ' + st.maxMs.toFixed(1) + 'ms · 报错 ' + st.errors;
+      const wrap = document.createElement('div');
+      wrap.appendChild(div);
+      if (st.lastError) {
+        const e = document.createElement('div');
+        e.className = 'err';
+        e.textContent = '最近报错：' + st.lastError;
+        wrap.appendChild(e);
+      }
+      return wrap;
+    });
+    box.innerHTML = '';
+    if (match.draws) {
+      const d = document.createElement('div');
+      d.className = 'hint';
+      d.textContent = '平局 ' + match.draws;
+      rows.push(d);
+    }
+    rows.forEach(r => box.appendChild(r));
+  }
+
+  let lastHud = 0;
+  // 速度小于 1 时几帧画面才推进一步模拟，blend 是两步之间的插值位置
+  let stepAcc = 0, blend = 1;
+  function frame(now) {
+    if (match && running && !match.finished) {
+      const r = match.round;
+      if (r.over) {
+        if (!match.pauseUntil) match.pauseUntil = now + 1500;
+        else if (now >= match.pauseUntil) { match.pauseUntil = 0; nextRound(); }
+      } else {
+        const n = Number($('speed').value) || 1;
+        stepAcc += n;
+        while (stepAcc >= 1 && !r.over) {
+          stepRound(r);
+          drainEvents();
+          stepAcc -= 1;
+        }
+        if (n >= 1 || r.over) { stepAcc = 0; blend = 1; }
+        else blend = stepAcc;
+      }
+    }
+    const shown = match ? match.round : preview;
+    fitCanvas(shown);
+    if (shown) drawRound(ctx, shown, MARGIN, blend);
+    else { ctx.fillStyle = '#f4f3ee'; ctx.fillRect(0, 0, W, H); }
+
+    if (now - lastHud > 150) {
+      lastHud = now;
+      const s = statusText();
+      if (s !== null) $('status').textContent = s;
+      renderScores();
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- 提示词 ----------
+  function buildPrompt() {
+    const R = RULES;
+    return [
+      '你在参加一个 2D 俯视角迷宫坦克对战，对手是其他 AI 写的坦克。请用 JavaScript 写出你的坦克 AI，只输出代码，不要解释。',
+      '',
+      '【接口】',
+      '定义 function decide(state)，每帧调用一次（每秒 ' + R.fps + ' 帧），返回 { move, turn, fire }：',
+      '- move：-1 到 1，正数前进、负数后退，实际速度 = move × ' + R.tankSpeed + ' 像素/帧',
+      '- turn：-1 到 1，正数顺时针、负数逆时针，实际角速度 = turn × ' + R.turnSpeed + ' 弧度/帧',
+      '- fire：true 表示尝试开火',
+      '可以在 decide 外面定义辅助函数和变量。只能用纯 JavaScript，不能用 DOM、网络、import/export、Worker。',
+      '单帧计算要快，尽量控制在 1ms 以内。抛异常或返回非法值时，这一帧坦克原地不动。',
+      '',
+      '【坐标】',
+      '原点在左上角，x 向右，y 向下，单位像素。地图由边长 ' + R.cellSize + ' 的格子组成，尺寸随参赛人数变化（2 到 4 人时 9 列 × 6 行，最多 ' + mapSizeFor(MAX_PLAYERS).cols + ' × ' + mapSizeFor(MAX_PLAYERS).rows + '），不要写死，从 state.maze 读取。',
+      'angle 是弧度，0 朝右（+x），Math.PI/2 朝下（+y），朝向向量 = (cos(angle), sin(angle))。',
+      '',
+      '【state 结构】',
+      '{',
+      '  tick, maxTicks,            // 当前帧号；本局帧数上限（9×6 地图为 ' + R.maxTicks + '，地图越大越长），到时还有多人存活算平局',
+      '  me: { id, name, x, y, angle, cooldown, bulletsLeft },',
+      '                             // cooldown 为 0 且 bulletsLeft > 0 时 fire 才会生效',
+      '  enemies: [{ id, name, x, y, angle }],   // 仍存活的敌人，可能有 1 到 ' + (MAX_PLAYERS - 1) + ' 个，混战时注意别被围攻',
+      '  bullets: [{ x, y, vx, vy, ownerId, age, ttl }],   // 场上所有子弹，包括自己的；ttl 是剩余帧数',
+      '  walls: [{ x, y, w, h }],   // 所有墙，轴对齐矩形（左上角 + 宽高），墙厚 ' + R.wallThickness,
+      '  maze: { cols, rows, cellSize, cells },   // cells[r][c] = { top, right, bottom, left }，true 表示该侧有墙',
+      '  rules: { ... },            // 下面这些数值的对象形式，另含本局的 cols、rows、width、height',
+      '  memory: {}                 // 本局内跨帧保留的对象，随便读写，每局开始时重置',
+      '}',
+      'walls、maze、rules 是只读的冻结对象。',
+      '',
+      '【规则】',
+      '- 坦克按半径 ' + R.tankRadius + ' 的圆做碰撞，撞墙会沿墙滑动，坦克之间会互相推开',
+      '- 子弹从坦克中心射出，半径 ' + R.bulletRadius + '，速度 ' + R.bulletSpeed + ' 像素/帧，碰墙反弹（撞横墙 vy 取反，撞竖墙 vx 取反，正撞墙角则原路弹回），存活 ' + R.bulletLife + ' 帧',
+      '- 开火冷却 ' + R.fireCooldown + ' 帧，每辆坦克场上最多同时存在 ' + R.maxBullets + ' 颗自己的子弹',
+      '- 任何子弹碰到坦克都会摧毁它，包括自己的子弹（发射后前 ' + R.ownBulletGrace + ' 帧对自己无效）',
+      '- 每局迷宫随机生成，出生点随机，最后存活的坦克获胜；多局累计胜场',
+      '',
+      '目标：赢下尽可能多的局。可以考虑寻路、瞄准、利用反弹、躲避子弹、避免被自己的子弹打死。',
+    ].join('\n');
+  }
+
+  // ---------- 绑定 ----------
+  $('btnStart').onclick = startMatch;
+  $('btnAdd').onclick = addSlot;
+  $('btnPause').onclick = () => {
+    if (!match || match.finished) return;
+    running = !running;
+    $('btnPause').textContent = running ? '暂停' : '继续';
+  };
+  $('btnSkip').onclick = skipRound;
+  $('seed').oninput = refreshPreview;
+  $('prompt').value = buildPrompt();
+  $('btnCopy').onclick = async () => {
+    const ta = $('prompt');
+    try { await navigator.clipboard.writeText(ta.value); }
+    catch (e) { ta.select(); document.execCommand('copy'); }
+    $('btnCopy').textContent = '已复制';
+    setTimeout(() => { $('btnCopy').textContent = '复制提示词'; }, 1200);
+  };
+
+  renderSlots();
+  refreshPreview();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
