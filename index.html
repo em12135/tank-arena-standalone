@@ -18,6 +18,7 @@
   h1 { font-size: 18px; margin: 0; white-space: nowrap; }
   .controls { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
   .controls label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .controls label[hidden] { display: none; }
   input[type=number] { width: 70px; }
   button { padding: 4px 12px; border: 1px solid #bbb; border-radius: 5px; background: #f7f7f5; cursor: pointer; font: inherit; }
   button.primary { background: #2f6f3e; border-color: #2f6f3e; color: #fff; }
@@ -76,12 +77,31 @@
   .pane[hidden] { display: none; }
 
   #log { margin: 0; padding-left: 22px; font-size: 13px; color: #444; }
-  .slot { border: 1px solid #ddd; border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; }
+  /* 选手卡片：一个选手一张，按住卡片头（左边的小点或空白处）上下拖可以换位置 */
+  .slot { border: 1px solid #d6d5cf; border-radius: 8px; padding: 7px 10px 8px; margin-bottom: 10px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
   .slot.off { opacity: .55; }
-  .slot-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
-  .slot-head input[type=text] { width: 150px; }
+  .slot-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; cursor: grab; user-select: none; -webkit-user-select: none; }
+  .slot-head input, .slot-head button, .slot-head select { cursor: auto; }
+  .slot-head button { cursor: pointer; padding: 2px 7px; }
+  .slot-head input[type=text] { width: 100%; user-select: text; -webkit-user-select: text; }
+  .slot .grip { flex: none; width: 14px; height: 21px; border-radius: 3px; touch-action: none;
+    background: radial-gradient(circle, #9a9a94 1.3px, transparent 1.7px) 0 0 / 7px 7px; }
+  .slot-head:hover .grip { background-color: #eeeeea; }
+  .slot .pos { flex: none; min-width: 20px; height: 20px; line-height: 20px; padding: 0 5px; border-radius: 10px; background: #e9e8e2; color: #555; font-size: 12px; font-weight: 700; text-align: center; }
+  .slot .role { flex: none; font-size: 12px; font-weight: 600; color: #2f6f3e; white-space: nowrap; }
+  .slot .role:empty { display: none; }
+  .slot.fight { border-color: #2f6f3e; box-shadow: 0 0 0 1px #2f6f3e, 0 1px 3px rgba(0,0,0,.08); }
+  .slot.fight .pos { background: #2f6f3e; color: #fff; }
+  .slot.bench .role { color: #999; font-weight: 400; }
+  .slot .fold { padding: 2px 5px; color: #666; }
+  .slot-body { margin-top: 6px; }
+  .slot-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+  .slot.folded .slot-body, #slots.sorting .slot-body { display: none; }
+  #slots.sorting, #slots.sorting .slot-head { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+  #slots.sorting .slot { margin-bottom: 6px; }
+  .slot.dragging { border-color: #2f6fb5; background: #eef5fd; box-shadow: 0 4px 14px rgba(0,0,0,.2); opacity: 1; position: relative; z-index: 4; }
   /* 名称框：能打字，也能从下拉的型号里挑 */
-  .combo { position: relative; display: inline-block; }
+  .combo { position: relative; display: inline-block; flex: 1 1 96px; min-width: 96px; }
   .combo-list { position: absolute; left: 0; top: 100%; z-index: 5; margin-top: 2px; width: 270px; max-height: 232px; overflow: auto;
     background: #fff; border: 1px solid #bbb; border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.16); padding: 3px 0; }
   .combo-list[hidden] { display: none; }
@@ -92,7 +112,7 @@
   .slot.combo-open { position: relative; z-index: 6; opacity: 1; }
   .slot-head input[type=color] { width: 32px; height: 24px; padding: 0; border: none; background: none; }
   textarea { width: 100%; font: 12px/1.45 Consolas, "Courier New", monospace; border: 1px solid #ccc; border-radius: 4px; padding: 6px; resize: vertical; }
-  .slot-head .del { margin-left: auto; padding: 2px 8px; color: #8a2a22; }
+  .slot-head .del { color: #8a2a22; }
   .slots-foot { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; position: sticky; bottom: 0; background: #fff; padding: 6px 0 2px; }
   .slots-foot button { padding: 3px 9px; }
   .io-bar { flex-basis: 100%; display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; font-size: 13px; }
@@ -133,6 +153,18 @@
       </select>
     </label>
     <label>局数 <input id="rounds" type="number" min="1" max="999" value="10"></label>
+    <label title="混战：勾选的选手一起上场。1 对 1：每局只有两位选手单挑">赛制
+      <select id="format">
+        <option value="ffa" selected>混战</option>
+        <option value="duel">1 对 1</option>
+      </select>
+    </label>
+    <label id="duelWrap" title="第 1 位 对 第 2 位：「参赛选手」里勾选的选手中排在最前面的两位单挑，拖动卡片或点「置顶」换人。循环赛：勾选的选手两两单挑，每一对各打「局数」那么多局" hidden>对阵
+      <select id="duelKind">
+        <option value="pair" selected>第 1 位 对 第 2 位</option>
+        <option value="league">循环赛（两两单挑）</option>
+      </select>
+    </label>
     <label title="每次点「开始比赛」自动换一个新种子，这里显示的是这一场用的。想重看某一场，把它的种子填进来再点开始">种子 <input id="seed" type="number"></label>
     <span class="recbar">
       <button id="btnRec" title="开启后，下一次点「开始比赛」时开始录，整场打完自动停止并存成 mp4">录制比赛</button>
@@ -165,7 +197,7 @@
         <button data-tab="debug" title="看某一辆坦克每一帧看到了什么、做了什么决定、算了多久。也可以直接点战场上的坦克">调试</button>
       </div>
       <div class="pane" data-pane="slots">
-        <div class="hint">勾选的选手参赛（2 到 12 个），人越多地图越大。名称可以直接打字，也可以从下拉的常见型号里挑（支持模糊搜索，颜色自动带上）。把各模型写的代码贴进去；每个选手的代码在各自的独立线程里运行，单帧超过 1 秒（比如死循环）会被中止，判本局出局。内容自动存在浏览器本地，换电脑或换打开方式用下面的导出、导入。<span id="runMode" class="warn-text" hidden> 当前浏览器起不了独立线程，选手代码改在页面里直接运行，没有超时保护，死循环会卡死页面。</span></div>
+        <div class="hint">勾选的选手参赛（2 到 12 个），人越多地图越大。每个选手一张卡片：按住卡片头上下拖可以换位置，「置顶」直接排到第 1 位，▾ 把代码收起来；赛制选「1 对 1」时默认由勾选的选手里最靠前的两位单挑。名称可以直接打字，也可以从下拉的常见型号里挑（支持模糊搜索，颜色自动带上）。把各模型写的代码贴进去；每个选手的代码在各自的独立线程里运行，单帧超过 1 秒（比如死循环）会被中止，判本局出局。内容自动存在浏览器本地，换电脑或换打开方式用下面的导出、导入。<span id="runMode" class="warn-text" hidden> 当前浏览器起不了独立线程，选手代码改在页面里直接运行，没有超时保护，死循环会卡死页面。</span></div>
         <div id="slots" style="margin-top:8px"></div>
         <div class="slots-foot">
           <button id="btnAdd">+ 添加选手</button>
@@ -271,6 +303,12 @@
   // 速度：上次选的是什么，这次还是什么；没选过就是 1x
   if (Array.from($('speed').options).some(o => o.value === String(settings.speed))) $('speed').value = String(settings.speed);
   $('speed').onchange = () => { settings.speed = $('speed').value; saveSettings(); };
+  // 赛制：混战，或者 1 对 1；1 对 1 里再选谁对谁。上次选的下次沿用，没选过就是混战
+  if (settings.format === 'duel') $('format').value = 'duel';
+  if (settings.duel === 'league') $('duelKind').value = 'league';
+  $('duelWrap').hidden = $('format').value !== 'duel';
+  // 'ffa' 混战；'pair' 勾选的选手里排在最前面的两位单挑；'league' 勾选的选手两两单挑
+  const formatNow = () => ($('format').value !== 'duel' ? 'ffa' : $('duelKind').value === 'league' ? 'league' : 'pair');
 
   // ---------- 标签页 ----------
   function showTab(name) {
@@ -281,7 +319,8 @@
 
   // ---------- 选手槽 ----------
   let slots = loadSlots();
-  const slotEls = [];
+  const slotEls = [];              // 和 slots 一一对应的卡片
+  const slotErr = new WeakMap();   // 选手 → 卡片上那行红字（代码加载失败的原因）。卡片换了位置、重画了也还在
 
   function loadSlots() {
     try {
@@ -331,7 +370,23 @@
     try { localStorage.setItem(STORE_KEY, JSON.stringify(slots)); } catch (e) { /* file:// 下个别浏览器不让存 */ }
   }
 
+  function setErr(s, text) {
+    if (text) slotErr.set(s, text); else slotErr.delete(s);
+    const el = slotEls[slots.indexOf(s)];
+    if (!el) return;
+    el.querySelector('.err').textContent = text || '';
+    if (text && s.folded) { s.folded = false; applyFold(s, el); saveSlots(); }   // 收起来的卡片出了错要让人看得见
+  }
+
+  function applyFold(s, el) {
+    el.classList.toggle('folded', !!s.folded);
+    const b = el.querySelector('.fold');
+    b.textContent = s.folded ? '▸' : '▾';
+    b.title = s.folded ? '展开代码' : '收起代码';
+  }
+
   function renderSlots() {
+    dragEnd();
     const box = $('slots');
     box.innerHTML = '';
     slotEls.length = 0;
@@ -340,30 +395,39 @@
       el.className = 'slot' + (s.enabled ? '' : ' off');
       el.innerHTML =
         '<div class="slot-head">' +
-          '<input type="checkbox" class="en">' +
+          '<span class="grip" title="按住上下拖动，调整这位选手排第几"></span>' +
+          '<span class="pos" title="排第几位"></span>' +
+          '<input type="checkbox" class="en" title="勾选才参赛">' +
           '<span class="combo"><input type="text" class="nm" maxlength="' + NAME_MAX + '" autocomplete="off" spellcheck="false" placeholder="名称，可搜型号" title="直接打字，或从下拉的型号里挑">' +
             '<div class="combo-list" hidden></div></span>' +
           '<input type="color" class="cl">' +
-          '<select class="preset"><option value="">载入示例…</option>' +
-            '<option value="hunter">追踪者</option><option value="wanderer">游荡者</option><option value="empty">空模板</option></select>' +
+          '<span class="role"></span>' +
+          '<button class="top" title="把这位选手排到第 1 位">置顶</button>' +
+          '<button class="fold"></button>' +
           '<button class="del" title="删除这个选手">删除</button>' +
         '</div>' +
-        '<textarea class="code" spellcheck="false"></textarea>' +
-        '<div class="err"></div>';
+        '<div class="slot-body">' +
+          '<div class="slot-tools"><select class="preset"><option value="">载入示例…</option>' +
+            '<option value="hunter">追踪者</option><option value="wanderer">游荡者</option><option value="empty">空模板</option></select></div>' +
+          '<textarea class="code" spellcheck="false"></textarea>' +
+          '<div class="err"></div>' +
+        '</div>';
       const q = sel => el.querySelector(sel);
       q('.en').checked = s.enabled;
       q('.nm').value = s.name;
       q('.cl').value = s.color;
       q('.code').value = s.code;
-      q('.en').onchange = e => { s.enabled = e.target.checked; el.classList.toggle('off', !s.enabled); saveSlots(); updateSlotCount(); refreshPreview(); };
-      q('.nm').oninput = e => { s.name = e.target.value; saveSlots(); refreshPreview(); };
+      q('.err').textContent = slotErr.get(s) || '';
+      applyFold(s, el);
+      q('.en').onchange = e => { s.enabled = e.target.checked; el.classList.toggle('off', !s.enabled); saveSlots(); refreshCards(); refreshPreview(); };
+      q('.nm').oninput = e => { s.name = e.target.value; saveSlots(); updateSlotCount(); refreshPreview(); };
       attachCombo(q('.nm'), q('.combo-list'), el, m => {
         s.name = m.name; s.color = m.color;
         q('.nm').value = m.name; q('.cl').value = m.color;
-        saveSlots(); refreshPreview();
+        saveSlots(); updateSlotCount(); refreshPreview();
       });
       q('.cl').oninput = e => { s.color = e.target.value; saveSlots(); refreshPreview(); };
-      q('.code').oninput = e => { s.code = e.target.value; q('.err').textContent = ''; saveSlots(); };
+      q('.code').oninput = e => { s.code = e.target.value; setErr(s, ''); saveSlots(); };
       q('.preset').onchange = e => {
         const key = e.target.value;
         e.target.value = '';
@@ -371,15 +435,159 @@
         if (!isUntouched(s.code) && !confirm('覆盖这个槽位当前的代码？')) return;
         s.code = SAMPLE_BOTS[key];
         q('.code').value = s.code;
-        q('.err').textContent = '';
+        setErr(s, '');
         saveSlots();
       };
-      q('.del').onclick = () => removeSlot(i);
+      q('.top').onclick = () => pinTop(slots.indexOf(s));
+      q('.fold').onclick = () => { s.folded = !s.folded; applyFold(s, el); saveSlots(); };
+      q('.del').onclick = () => removeSlot(slots.indexOf(s));
+      q('.slot-head').addEventListener('pointerdown', e => dragDown(e, el));
       box.appendChild(el);
       slotEls[i] = el;
     });
+    refreshCards();
+  }
+
+  // 卡片上跟位置有关的东西：排第几、「1 对 1」时谁出战、置顶按钮能不能点
+  function refreshCards() {
+    const f = formatNow();
+    let rank = 0;   // 在勾选的选手里排第几
+    slots.forEach((s, i) => {
+      const el = slotEls[i];
+      if (!el) return;
+      const n = s.enabled ? ++rank : 0;
+      const fight = f === 'pair' && n >= 1 && n <= 2;
+      el.classList.toggle('fight', fight);
+      el.classList.toggle('bench', f === 'pair' && n > 2);
+      el.querySelector('.pos').textContent = i + 1;
+      el.querySelector('.role').textContent = f !== 'pair' || !n ? '' : fight ? '出战' : '候场';
+      el.querySelector('.top').disabled = i === 0;
+    });
     $('btnAdd').disabled = slots.length >= MAX_PLAYERS;
     updateSlotCount();
+  }
+
+  // 把第 from 位的选手挪到第 to 位，别的顺次让开。只动顺序，卡片本身（输入到一半的字、代码框的大小）不重画
+  function moveSlot(from, to) {
+    if (from === to || from < 0 || to < 0 || from >= slots.length || to >= slots.length) return;
+    slots.splice(to, 0, slots.splice(from, 1)[0]);
+    const el = slotEls.splice(from, 1)[0];
+    slotEls.splice(to, 0, el);
+    $('slots').insertBefore(el, slotEls[to + 1] || null);
+  }
+
+  function pinTop(i) {
+    if (i <= 0) return;
+    moveSlot(i, 0);
+    saveSlots();
+    refreshCards();
+    refreshPreview();
+    if (slotEls[0].scrollIntoView) slotEls[0].scrollIntoView({ block: 'nearest' });
+  }
+
+  // ---------- 拖动卡片换位置 ----------
+  // 没用浏览器自带的拖放：卡片里有输入框和代码框，自带的拖放在这上面毛病多。这里直接跟着鼠标（或手指）的位置算。
+  // 按住卡片头（左边的小点或空白处）拖起来以后，所有卡片暂时收成一行，一屏能看到更多，放手后恢复原样。
+  const DRAG_START_PX = 4;    // 按住后移动超过这么多才算拖，免得点一下也把卡片收起来
+  const DRAG_EDGE_PX = 36;    // 拖到离列表上下边这么近时自动滚动
+  const DRAG_SCROLL_PX = 9;   // 自动滚动每一帧滚多少
+  let drag = null;
+
+  function dragDown(e, el) {
+    if (drag || (e.button != null && e.button !== 0)) return;
+    const t = e.target;
+    if (t && t.closest) {
+      if (t.closest('input, select, button, textarea, .combo')) return;
+      if (e.pointerType === 'touch' && !t.closest('.grip')) return;   // 手指在卡片头上划是滚动列表，按住小点才是拖
+    }
+    drag = { el, id: e.pointerId, x0: e.clientX, y0: e.clientY, y: e.clientY, on: false, from: slotEls.indexOf(el), grab: 0, pane: null, raf: 0 };
+    window.addEventListener('pointermove', dragMove);
+    window.addEventListener('pointerup', dragEnd);
+    window.addEventListener('pointercancel', dragEnd);
+    window.addEventListener('blur', dragEnd);
+  }
+
+  const otherPointer = (d, e) => e && e.pointerId != null && d.id != null && e.pointerId !== d.id;
+
+  function dragMove(e) {
+    const d = drag;
+    if (!d || otherPointer(d, e)) return;
+    d.y = e.clientY;
+    if (!d.on) {
+      if (Math.abs(e.clientY - d.y0) < DRAG_START_PX && Math.abs(e.clientX - d.x0) < DRAG_START_PX) return;
+      dragBegin(d);
+    }
+    if (e.cancelable) e.preventDefault();
+    dragPlace(d);
+  }
+
+  function dragBegin(d) {
+    const box = $('slots'), el = d.el;
+    d.on = true;
+    d.pane = box.closest ? box.closest('.pane') : null;
+    const act = document.activeElement;
+    if (act && act !== document.body && box.contains(act) && act.blur) act.blur();
+    // 卡片一收起，这张卡片会往上蹿。把列表滚回来一些，让它尽量还在鼠标底下
+    const before = el.getBoundingClientRect().top;
+    box.classList.add('sorting');
+    el.classList.add('dragging');
+    if (d.pane) d.pane.scrollTop += el.getBoundingClientRect().top - before;
+    // 之后鼠标挪多少，卡片跟着挪多少
+    const r = el.getBoundingClientRect();
+    d.grab = d.y0 - (r.top + r.height / 2);
+    d.raf = requestAnimationFrame(dragScroll);
+  }
+
+  // 按鼠标现在的位置，决定这张卡片该排第几：别的卡片里，中线在它上面的有几张，它就排在第几张后面
+  function dragPlace(d) {
+    const el = d.el;
+    el.style.transform = '';
+    const want = d.y - d.grab;   // 这张卡片的中线现在该在的位置
+    let to = 0;
+    for (const other of slotEls) {
+      if (other === el) continue;
+      const r = other.getBoundingClientRect();
+      if (r.top + r.height / 2 < want) to++;
+    }
+    const from = slotEls.indexOf(el);
+    if (to !== from) { moveSlot(from, to); refreshCards(); }
+    // 卡片浮在鼠标的位置上，别的卡片给它让出空位
+    const r = el.getBoundingClientRect();
+    el.style.transform = 'translateY(' + Math.round(want - (r.top + r.height / 2)) + 'px)';
+  }
+
+  function dragScroll() {
+    const d = drag;
+    if (!d || !d.on) return;
+    const p = d.pane;
+    if (p) {
+      const r = p.getBoundingClientRect();
+      const dy = d.y < r.top + DRAG_EDGE_PX ? -DRAG_SCROLL_PX : d.y > r.bottom - DRAG_EDGE_PX ? DRAG_SCROLL_PX : 0;
+      if (dy) {
+        const was = p.scrollTop;
+        p.scrollTop = was + dy;
+        if (p.scrollTop !== was) dragPlace(d);
+      }
+    }
+    d.raf = requestAnimationFrame(dragScroll);
+  }
+
+  // 放手（或者拖到一半窗口失去焦点、触摸被系统打断）：卡片留在现在的位置
+  function dragEnd(e) {
+    const d = drag;
+    if (!d || (e && e.type !== 'blur' && otherPointer(d, e))) return;
+    drag = null;
+    window.removeEventListener('pointermove', dragMove);
+    window.removeEventListener('pointerup', dragEnd);
+    window.removeEventListener('pointercancel', dragEnd);
+    window.removeEventListener('blur', dragEnd);
+    if (!d.on) return;
+    cancelAnimationFrame(d.raf);
+    d.el.style.transform = '';
+    d.el.classList.remove('dragging');
+    $('slots').classList.remove('sorting');
+    if (d.el.scrollIntoView) d.el.scrollIntoView({ block: 'nearest' });
+    if (slotEls.indexOf(d.el) !== d.from) { saveSlots(); refreshCards(); refreshPreview(); }
   }
 
   // 名称框的下拉：聚焦时列出全部型号，打字时按输入模糊筛选。上下键选、回车确认、Esc 收起；不选就按打的字用
@@ -543,11 +751,22 @@
     else { const fr = new FileReader(); fr.onload = () => done(String(fr.result)); fr.onerror = fail; fr.readAsText(file); }
   }
 
+  const shortName = name => (name.length > 10 ? name.slice(0, 9) + '…' : name);
+  const slotName = (s, i) => (s.name || '选手 ' + (i + 1)).trim();
+  const roundsBox = () => Math.max(1, Math.min(999, Number($('rounds').value) || 1));
+
   function updateSlotCount() {
-    const n = slots.filter(s => s.enabled).length;
-    const { cols, rows } = mapSizeFor(Math.max(n, 2));
+    const f = formatNow();
+    const on = enabledSlots(), n = on.length;
+    const { cols, rows } = mapSizeFor(f === 'ffa' ? Math.max(n, 2) : 2);
+    let how = '';
+    if (f === 'pair' && n >= 2) how = ' · 1 对 1：' + shortName(slotName(on[0].s, on[0].i)) + ' 对 ' + shortName(slotName(on[1].s, on[1].i));
+    if (f === 'league' && n >= 2) {
+      const groups = n * (n - 1) / 2;
+      how = ' · 循环赛：' + groups + ' 组 × ' + roundsBox() + ' 局 = ' + groups * roundsBox() + ' 局';
+    }
     $('tabSlotCount').textContent = n + '/' + slots.length;
-    $('slotCount').textContent = '共 ' + slots.length + ' 个，参赛 ' + n + ' 个 · 地图 ' + cols + '×' + rows + ' 格' +
+    $('slotCount').textContent = '共 ' + slots.length + ' 个，参赛 ' + n + ' 个 · 地图 ' + cols + '×' + rows + ' 格' + how +
       (slots.length >= MAX_PLAYERS ? ' · 已到上限 ' + MAX_PLAYERS : '');
   }
 
@@ -579,9 +798,16 @@
     return slots.map((s, i) => ({ s, i })).filter(x => x.s.enabled);
   }
 
-  function makePlayers() {
-    return enabledSlots().map(({ s, i }, n) => ({
-      id: n + 1, slot: i, name: (s.name || '选手 ' + (i + 1)).trim(), color: s.color, code: s.code,
+  // 这一场谁上场。混战和循环赛：勾选的全部；「第 1 位 对 第 2 位」：勾选的选手里排在最前面的两位
+  function entrants(f) {
+    const list = enabledSlots();
+    return (f || formatNow()) === 'pair' ? list.slice(0, 2) : list;
+  }
+
+  // src 是选手页里的那一项：比赛中途卡片换了位置，也还找得到是哪张
+  function makePlayers(f) {
+    return entrants(f).map(({ s, i }, n) => ({
+      id: n + 1, slot: i, src: s, name: slotName(s, i), color: s.color, code: s.code,
       decide: null, disqualified: false,
       stats: { errors: 0, lastError: '', calls: 0, totalMs: 0, maxMs: 0, timeouts: 0 },
     }));
@@ -602,8 +828,11 @@
 
   function refreshPreview() {
     if (match) return;
-    const players = makePlayers();
-    const round = players.length ? createRound(players, seedFor(0)) : null;
+    const f = formatNow();
+    const players = makePlayers(f);
+    // 循环赛每局只有一对上场，预览的是第一对的第一张地图
+    const first = f === 'league' ? players.slice(0, 2) : players;
+    const round = first.length ? createRound(first, seedFor(0)) : null;
     preview = round && { round, snap: snapshot(round) };
     $('status').textContent = players.length < 2 ? '至少勾选 2 个选手' : '准备就绪，点「开始比赛」';
   }
@@ -677,9 +906,9 @@
     const recPrep = recState === 'armed' ? prepareRecording() : null;
     const dropRec = () => { if (recPrep) recPrep.then(x => x.r.cancel(), () => {}); };
     if (recPrep) recPrep.catch(() => {});
-    const players = makePlayers();
-    const errBox = p => { const el = slotEls[p.slot]; return el ? el.querySelector('.err') : null; };
-    players.forEach(p => { const b = errBox(p); if (b) b.textContent = ''; });
+    const fmt = formatNow();   // 这一场的赛制。开打以后再改，影响的是下一场
+    const players = makePlayers(fmt);
+    players.forEach(p => setErr(p.src, ''));
     refreshPreview();
     $('status').textContent = '正在加载选手代码…';
     $('btnStart').disabled = true;
@@ -695,8 +924,7 @@
     errors.forEach((e, n) => {
       if (!e) return;
       ok = false;
-      const b = errBox(players[n]);
-      if (b) b.textContent = '加载失败：' + e;
+      setErr(players[n].src, '加载失败：' + e);
     });
     if (!ok) {
       pool.dispose();
@@ -721,10 +949,19 @@
       if (token !== startToken || recState !== 'armed') { pool.dispose(); recording.r.cancel(); return; }
     }
     seedFresh = false;
+    // 循环赛：按选手页的顺序两两配对（1-2、1-3 … 2-3 …），每一对连着打完「局数」那么多局再换下一对
+    const perPair = roundsBox();
+    let schedule = null;
+    if (fmt === 'league') {
+      schedule = [];
+      for (let i = 0; i < players.length; i++) for (let j = i + 1; j < players.length; j++) schedule.push([players[i], players[j]]);
+    }
     match = {
       players, pool,
+      format: fmt, schedule, perPair,
+      h2h: schedule ? schedule.map(() => ({ a: 0, b: 0, draws: 0 })) : null,   // 循环赛每一对的比分
       seed: seedBox() || 0, // 这一场的种子。开打以后再改框里的数，影响的是下一场
-      totalRounds: Math.max(1, Math.min(999, Number($('rounds').value) || 1)),
+      totalRounds: schedule ? schedule.length * perPair : perPair,
       roundIndex: 0,
       wins: {}, kills: {}, selfKills: {}, draws: 0,
       last: null,          // 上一局每个选手的结果，下一局告诉选手
@@ -735,6 +972,9 @@
     logLines.length = 0;
     showTab('log');
     log('本场种子 ' + match.seed);
+    log(fmt === 'ffa' ? '赛制：混战，' + players.length + ' 位选手'
+      : fmt === 'pair' ? '赛制：1 对 1，' + players[0].name + ' 对 ' + players[1].name
+      : '赛制：1 对 1 循环赛，' + players.length + ' 位选手 ' + schedule.length + ' 组，每组 ' + perPair + ' 局');
     if (recording) {
       rec = recording;
       recState = 'recording';
@@ -751,9 +991,15 @@
     startRound(0);
   }
 
+  // 循环赛里第 index 局是哪一对在打；别的赛制返回 null
+  const pairAt = (m, index) => (m.schedule ? m.schedule[Math.floor(index / m.perPair)] : null);
+
   async function startRound(index) {
     const m = match;
-    const round = createRound(m.players, seedFor(index, m.seed), { round: index + 1, totalRounds: m.totalRounds, last: m.last });
+    // 循环赛：这一局只有这一对上场。每一对都从同样的那几张地图打起，告诉选手的「第几局」也按这一对自己的算
+    const pair = pairAt(m, index);
+    const k = pair ? index % m.perPair : index;
+    const round = createRound(pair || m.players, seedFor(k, m.seed), { round: k + 1, totalRounds: m.perPair, last: m.last });
     const v = view = {
       round, frames: [snapshot(round)], base: 0, hits: new Map(), events: [],
       dispT: 0, decisiveAt: null, lethal: new Set(), skipped: false,
@@ -763,8 +1009,12 @@
     dbg.newRound();
     const out = await m.pool.beginRound(round);
     if (match !== m || view !== v) return;
-    for (const id of out) forfeitTank(round, round.tanks.find(t => t.id === id), 'out');
+    for (const id of out) {
+      const t = round.tanks.find(x => x.id === id);   // 循环赛里不能上场的选手可能不在这一对里
+      if (t) forfeitTank(round, t, 'out');
+    }
     v.loading = false;
+    if (pair && k === 0) log('第 ' + (index / m.perPair + 1) + ' / ' + m.schedule.length + ' 组：' + pair[0].name + ' 对 ' + pair[1].name);
     log('第 ' + (index + 1) + ' 局开始');
     pump();
   }
@@ -832,6 +1082,16 @@
     while (ol.children.length > 200) ol.removeChild(ol.lastChild);
   }
 
+  // 记一局的胜负。winnerId 为 null 是平局
+  function scoreRound(winnerId) {
+    const m = match;
+    if (winnerId != null) m.wins[winnerId]++; else m.draws++;
+    const pair = pairAt(m, m.roundIndex);
+    if (!pair) return;
+    const h = m.h2h[Math.floor(m.roundIndex / m.perPair)];
+    if (winnerId == null) h.draws++; else if (winnerId === pair[0].id) h.a++; else h.b++;
+  }
+
   // 画面播到了这件事发生的那一步：记分、写战报、放特效
   function showEvent(v, ev) {
     const r = v.round;
@@ -873,12 +1133,12 @@
     } else if (ev.type === 'end') {
       const n = match.roundIndex + 1;
       if (ev.winnerId != null) {
-        match.wins[ev.winnerId]++;
+        scoreRound(ev.winnerId);
         log('第 ' + n + ' 局：' + nameOf(ev.winnerId) + ' 获胜');
         fx.setBanner([tag(ev.winnerId), { text: '获胜' }]);
       } else {
         const why = ev.reason === 'timeout' ? '超时' : ev.reason === 'zone' ? '同时被缩圈淘汰' : '同归于尽';
-        match.draws++;
+        scoreRound(null);
         log('第 ' + n + ' 局：平局（' + why + '）');
         fx.setBanner([{ text: '平局 · ' + why }]);
       }
@@ -919,7 +1179,13 @@
 
   function nextRound() {
     view.advancing = true;
-    match.last = roundResults(view.round, view.skipped);
+    // 循环赛里每局只有两位选手有结果，别人的「上一局」留着不动
+    match.last = Object.assign({}, match.last, roundResults(view.round, view.skipped));
+    const pair = pairAt(match, match.roundIndex);
+    if (pair && (match.roundIndex + 1) % match.perPair === 0) {
+      const h = match.h2h[Math.floor(match.roundIndex / match.perPair)];
+      log(pair[0].name + ' ' + h.a + ' : ' + h.b + ' ' + pair[1].name + (h.draws ? '，平 ' + h.draws : '') + '（这一组打完）');
+    }
     match.roundIndex++;
     if (match.roundIndex < match.totalRounds) { startRound(match.roundIndex); return; }
     match.finished = true;
@@ -949,7 +1215,7 @@
     v.events.length = 0; // 模拟已经算出来但画面还没播到的事不算数
     v.decisiveAt = null;
     v.ended = true; v.endedClock = playClock; v.slowEnd = false; v.slow = false;
-    match.draws++;
+    scoreRound(null);
     log('第 ' + (match.roundIndex + 1) + ' 局：手动跳过，记平局');
     fx.setBanner([{ text: '本局跳过 · 记平局' }]);
   }
@@ -959,7 +1225,10 @@
     if (!match) return null;
     if (match.finished) return '比赛结束';
     const v = view;
-    const head = '第 ' + (match.roundIndex + 1) + ' / ' + match.totalRounds + ' 局 · ' + (Math.floor(v.dispT) / RULES.fps).toFixed(1) + 's';
+    // 循环赛写第几组、这一组的第几局（谁对谁看战场上的名字和战报），总进度在排行榜上方
+    const per = match.perPair, i = match.roundIndex;
+    const head = (match.schedule ? '第 ' + (Math.floor(i / per) + 1) + '/' + match.schedule.length + ' 组 · 第 ' + (i % per + 1) + '/' + per + ' 局'
+      : '第 ' + (i + 1) + ' / ' + match.totalRounds + ' 局') + ' · ' + (Math.floor(v.dispT) / RULES.fps).toFixed(1) + 's';
     if (v.ended) return head + ' · 本局结束，马上下一局';
     // 缩圈：开始前 10 秒起倒计时，开始后一直提示
     const zs = v.round.shared.rules.zoneStart, left = (zs - v.dispT) / RULES.fps;
@@ -1018,7 +1287,7 @@
     let winRows, killRows, info;
     if (!match) {
       // 还没开赛：列出已勾选的选手，数据先空着
-      winRows = killRows = enabledSlots().map(({ s, i }) => ({ name: (s.name || '选手 ' + (i + 1)).trim(), color: s.color, value: '–' }));
+      winRows = killRows = entrants().map(({ s, i }) => ({ name: slotName(s, i), color: s.color, value: '–' }));
       info = '开赛后实时更新';
     } else {
       const v = view;
@@ -1091,7 +1360,26 @@
         tb.appendChild(er);
       }
     }
-    box.replaceChildren(table);
+    if (!match.schedule) { box.replaceChildren(table); return; }
+    // 循环赛：每一对的比分。还没轮到的组先空着
+    const duels = document.createElement('table');
+    duels.className = 'score-table';
+    duels.style.marginTop = '10px';
+    duels.innerHTML = '<thead><tr><th class="l">对阵（每组 ' + match.perPair + ' 局）</th><th>比分</th><th class="l"></th><th>平</th></tr></thead>';
+    const db = document.createElement('tbody');
+    duels.appendChild(db);
+    const now = match.finished ? -1 : Math.floor(match.roundIndex / match.perPair);
+    match.schedule.forEach((pair, g) => {
+      const h = match.h2h[g], played = h.a + h.b + h.draws;
+      const tr = document.createElement('tr');
+      if (g === now) tr.classList.add('lead');
+      whoCell(tr, pair[0].name, pair[0].color, '');
+      cell(tr, 'win', played ? h.a + ' : ' + h.b : '–');
+      whoCell(tr, pair[1].name, pair[1].color, '');
+      cell(tr, 'meta', played ? h.draws : '');
+      db.appendChild(tr);
+    });
+    box.replaceChildren(table, duels);
   }
 
   function sceneOf(v) {
@@ -1424,6 +1712,7 @@
       '- 地图不全是一格宽的走廊：正中央一定有一块没有墙的开阔区，其他位置也可能有。开阔区里没有掩体，要靠走位躲子弹，也适合打反弹',
       '- 缩圈：第 rules.zoneStart 帧（本局帧数上限的 ' + Math.round(R.zoneStartRatio * 100) + '%）之前安全区是整张地图；之后安全区朝地图正中心匀速收缩，到第 rules.zoneClose 帧缩成一个点。坦克中心在 state.zone 之外的每一帧，zoneTicks 加 1（累计，回到圈内不清零）；累计到 rules.zoneGrace（' + R.zoneGrace + '）帧，坦克被淘汰，不算任何人的击杀。缩圈比坦克慢得多，但迷宫里要绕路，别等到最后才往中间走',
       '- 最后存活的坦克获胜。只有最后几辆坦克在同一帧一起出局才算平局',
+      '- 赛制可能是多人混战，也可能是 1 对 1 单挑（这时 enemies 里只有 1 个对手）。1 对 1 循环赛里你会轮流对上不同的对手，round、totalRounds 按当前这个对手算，matchMemory 在换对手后仍然保留，可以用 enemies[0].name 分开记',
       '- 多局累计两个排名：胜场榜（赢下的局数）和击杀榜（击毁其他坦克的次数，被自己的子弹打死不算）',
       '',
       '目标：赢下尽可能多的局，同时尽量多击毁对手。可以考虑寻路、瞄准、利用反弹、躲避子弹、避免被自己的子弹打死、缩圈后及时进圈并占住中央，以及用 matchMemory 跨局调整打法。',
@@ -1446,6 +1735,16 @@
   $('btnImportAppend').onclick = () => applyImport(false);
   $('btnImportCancel').onclick = closeImport;
   $('seed').oninput = () => { seedFresh = true; refreshPreview(); };
+  // 换赛制：记下来，卡片上的「出战」标记和地图预览跟着变。正在打的这一场不受影响
+  $('format').onchange = $('duelKind').onchange = () => {
+    settings.format = $('format').value;
+    settings.duel = $('duelKind').value;
+    saveSettings();
+    $('duelWrap').hidden = $('format').value !== 'duel';
+    refreshCards();
+    refreshPreview();
+  };
+  $('rounds').oninput = updateSlotCount;   // 循环赛的总局数跟着局数变
   $('btnRec').onclick = toggleRec;
   $('btnRecDir').onclick = chooseRecDir;
   $('btnRecDirClear').onclick = () => { recDir = null; recStore.clear(); recMessage('录像会存到浏览器的下载文件夹'); renderRec(); };
