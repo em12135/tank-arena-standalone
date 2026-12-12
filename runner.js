@@ -10,7 +10,66 @@
   const WATCH_MS = 100;
   const WATCH_CAP_MS = 250;       // 主线程自己卡顿或标签页被挂起的时间不算在选手头上
 
-  // 这个函数的源码会被拼进线程脚本，在线程里执行。compileBot、deepFreeze、toUnit、unpackState、zoneRect、seededRandom 由下面拼进去
+  // 调试视图用：把一个值写成一行简短的文字（深度、长度都有上限，循环引用也不怕）。
+  // 会被原样拷进选手线程，不能引用外面的东西
+  function briefValue(v, depth, box) {
+    depth = depth || 0;
+    box = box || { left: 400 };   // 还能写多少字。写够了就收尾，memory 再大也只花这点时间
+    var t = typeof v, s;
+    if (v === null) s = 'null';
+    else if (t === 'undefined') s = 'undefined';
+    else if (t === 'number') s = Number.isFinite(v) && !Number.isInteger(v) ? String(Math.round(v * 1000) / 1000) : String(v);
+    else if (t === 'boolean') s = String(v);
+    else if (t === 'string') s = JSON.stringify(v.length > 40 ? v.slice(0, 40) + '…' : v);
+    else if (t === 'function') s = '[函数]';
+    else if (t !== 'object') s = '[' + t + ']';
+    if (s !== undefined) { box.left -= s.length; return s; }
+    var isArr = Array.isArray(v);
+    if (depth >= 3) { box.left -= 4; return isArr ? '[…' + v.length + ' 项]' : '{…}'; }
+    if (!isArr && typeof Map === 'function' && v instanceof Map) { box.left -= 8; return '[Map ' + v.size + ' 项]'; }
+    if (!isArr && typeof Set === 'function' && v instanceof Set) { box.left -= 8; return '[Set ' + v.size + ' 项]'; }
+    // 只读对象自己身上的普通字段。访问器（getter）不去碰：看一眼不能让选手的代码多跑一次
+    var keys = isArr ? null : Object.keys(v), n = isArr ? v.length : keys.length, max = isArr ? 6 : 12;
+    var out = [], i, k, d;
+    for (i = 0; i < n && i < max; i++) {
+      if (box.left <= 0) { out.push('…'); break; }
+      k = isArr ? i : keys[i];
+      d = Object.getOwnPropertyDescriptor(v, k);
+      s = !d ? 'undefined' : 'value' in d ? briefValue(d.value, depth + 1, box) : '[getter]';
+      if (!isArr) { s = k + ': ' + s; box.left -= k.length + 2; }
+      box.left -= 2;
+      out.push(s);
+    }
+    if (i === max && n > max) out.push(isArr ? '…共 ' + n + ' 项' : '…共 ' + n + ' 个字段');
+    return isArr ? '[' + out.join(', ') + ']' : '{' + out.join(', ') + '}';
+  }
+  // decide 的返回值有没有问题：0 正常；1 不是对象；2 对象里 move、turn、fire 一个都没有；3 move 或 turn 不是有效的数字。
+  // 只是给调试视图一个说法，引擎怎么处理返回值不归它管。也会被拷进选手线程。
+  // 和上面一样只看普通字段，不触发 getter，也不调用对象的 valueOf
+  function judgeReturn(a) {
+    if (!a || typeof a !== 'object') return 1;
+    var names = ['move', 'turn', 'fire'], seen = 0, bad = false, i, d, x, t;
+    for (i = 0; i < 3; i++) {
+      d = Object.getOwnPropertyDescriptor(a, names[i]);
+      if (!d) { if (names[i] in a) seen++; continue; }   // 在原型上：有这个字段，值就不去读了
+      if (!('value' in d)) { seen++; continue; }
+      x = d.value;
+      if (x === undefined) continue;
+      seen++;
+      if (i === 2) continue;
+      t = typeof x;
+      if (t === 'number' ? !Number.isFinite(x) : t === 'string' ? !Number.isFinite(Number(x)) : (t !== 'boolean' && x !== null)) bad = true;
+    }
+    return seen ? (bad ? 3 : 0) : 2;
+  }
+  const BRIEF_MAX = 400;
+  function briefText(v) {
+    let s;
+    try { s = briefValue(v, 0); } catch (e) { s = '[读不出来]'; }
+    return s.length > BRIEF_MAX ? s.slice(0, BRIEF_MAX) + '…' : s;
+  }
+
+  // 这个函数的源码会被拼进线程脚本，在线程里执行。compileBot、deepFreeze、toUnit、unpackState、zoneRect、seededRandom、briefValue、judgeReturn 由下面拼进去
   function workerBody() {
     var send = self.postMessage.bind(self);
     var decide = null;
@@ -33,6 +92,12 @@
             var mv = toUnit(a.move), tn = toUnit(a.turn);
             out.move = mv; out.turn = tn; out.fire = !!a.fire;
           }
+          // 下面几项只给调试视图看。放在计时和取值之后，单独接住错误：调试信息出不来也不影响这一帧的决策
+          try {
+            out.bad = judgeReturn(a);
+            out.raw = briefValue(a, 0).slice(0, 400);
+            out.mem = briefValue(ctx.memory, 0).slice(0, 400);
+          } catch (e2) { /* 不带就是了 */ }
         } catch (e) {
           if (t0) out.ms = performance.now() - t0;
           out.failed = true;
@@ -64,7 +129,7 @@
     if (!workerUrl) {
       // 用 Blob 而不是单独的 js 文件：双击打开（file://）时浏览器不让从文件创建线程，Blob 可以
       const src = "'use strict';\n" + [
-        TA.deepFreeze, TA.toUnit, TA.compileBot, TA.unpackState, TA.zoneRect, TA.seededRandom,
+        TA.deepFreeze, TA.toUnit, TA.compileBot, TA.unpackState, TA.zoneRect, TA.seededRandom, briefValue, judgeReturn,
       ].map(String).join('\n') + '\n(' + String(workerBody) + ')();\n';
       workerUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
     }
@@ -174,7 +239,8 @@
       st.totalMs += m.ms;
       if (m.ms > st.maxMs) st.maxMs = m.ms;
       if (m.failed) { st.errors++; st.lastError = m.err; }
-      settle(bot, { move: m.move, turn: m.turn, fire: m.fire });
+      // move / turn / fire 之外的几项只给调试视图看，引擎不读
+      settle(bot, { move: m.move, turn: m.turn, fire: m.fire, ms: m.ms, err: m.failed ? m.err : '', bad: m.bad | 0, raw: m.raw, mem: m.mem });
     }
 
     // 起线程并加载代码。成功返回 null，失败返回原因
@@ -202,8 +268,12 @@
         // 起不了线程就退回老办法：在页面主线程里直接跑，没有超时保护
         pool.mode = 'inline';
         return bots.map(bot => {
-          try { bot.player.decide = TA.compileBot(bot.player.code); return null; }
-          catch (e) { return String((e && e.message) || e); }
+          try {
+            const fn = TA.compileBot(bot.player.code);
+            // 顺手留下最近一次的返回值，调试视图要看；对决策没有影响
+            bot.player.decide = function (state) { bot.raw = undefined; return (bot.raw = fn(state)); };
+            return null;
+          } catch (e) { return String((e && e.message) || e); }
         });
       }
       const p = Promise.all(bots.map(spawn));
@@ -240,7 +310,18 @@
 
     // 让 alive 里的每辆坦克各决策一次。结果和 alive 一一对应：{ move, turn, fire } 或 { timeout: true }
     pool.decide = function (round, alive) {
-      if (pool.mode === 'inline') return Promise.resolve(alive.map(t => TA.callBot(round, t)));
+      if (pool.mode === 'inline') {
+        return Promise.resolve(alive.map(t => {
+          const bot = byId.get(t.id), st = t.player.stats, ms0 = st.totalMs, e0 = st.errors;
+          if (bot) bot.raw = undefined;
+          const a = TA.callBot(round, t);
+          a.ms = st.totalMs - ms0;
+          a.err = st.errors > e0 ? st.lastError : '';
+          a.bad = a.err || !bot || typeof t.player.decide !== 'function' ? 0 : judgeReturn(bot.raw);
+          if (bot) { if (!a.err) a.raw = briefText(bot.raw); a.mem = briefText(t.memory); }
+          return a;
+        }));
+      }
       const p = new Promise(resolve => {
         const results = new Array(alive.length);
         let left = alive.length;

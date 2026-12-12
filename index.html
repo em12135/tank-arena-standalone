@@ -162,6 +162,7 @@
         <button data-tab="log">战报</button>
         <button data-tab="stats">数据</button>
         <button data-tab="prompt">提示词</button>
+        <button data-tab="debug" title="看某一辆坦克每一帧看到了什么、做了什么决定、算了多久。也可以直接点战场上的坦克">调试</button>
       </div>
       <div class="pane" data-pane="slots">
         <div class="hint">勾选的选手参赛（2 到 12 个），人越多地图越大。名称可以直接打字，也可以从下拉的常见型号里挑（支持模糊搜索，颜色自动带上）。把各模型写的代码贴进去；每个选手的代码在各自的独立线程里运行，单帧超过 1 秒（比如死循环）会被中止，判本局出局。内容自动存在浏览器本地，换电脑或换打开方式用下面的导出、导入。<span id="runMode" class="warn-text" hidden> 当前浏览器起不了独立线程，选手代码改在页面里直接运行，没有超时保护，死循环会卡死页面。</span></div>
@@ -194,6 +195,7 @@
         <textarea id="prompt" readonly></textarea>
         <div><button id="btnCopy">复制提示词</button></div>
       </div>
+      <div class="pane" data-pane="debug" id="debugPane" hidden></div>
     </div>
   </aside>
 </main>
@@ -201,6 +203,7 @@
 <script src="engine.js"></script>
 <script src="runner.js"></script>
 <script src="render.js"></script>
+<script src="debug.js"></script>
 <script src="recorder.js"></script>
 <script src="bots.js"></script>
 <script src="models.js"></script>
@@ -209,7 +212,8 @@
   'use strict';
   const { RULES, MAX_PLAYERS, mapSizeFor, createRound, advanceRound, forfeitTank, snapshot,
     createBotPool, BOT_LIMITS, createFx, drawScene, zoneRect, roundResults,
-    recStore, openRecSink, pickRecConfig, createRecorder, drawRecPanels, drawRecArena, REC_VIDEO, REC_NO_MP4 } = TankArena;
+    recStore, openRecSink, pickRecConfig, createRecorder, drawRecPanels, drawRecArena, REC_VIDEO, REC_NO_MP4,
+    createDebug, DEBUG_KEEP } = TankArena;
   const TITLE = document.title;
   const NAME_MAX = 24;
   const EXPORT_FORMAT = 'tank-arena-contestants';
@@ -273,7 +277,7 @@
     document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
     document.querySelectorAll('.pane').forEach(p => { p.hidden = p.dataset.pane !== name; });
   }
-  document.querySelectorAll('.tabs button').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
+  document.querySelectorAll('.tabs button').forEach(b => { b.onclick = () => { showTab(b.dataset.tab); renderDebug(); }; });
 
   // ---------- 选手槽 ----------
   let slots = loadSlots();
@@ -563,6 +567,7 @@
   let clock = null;      // 后台时钟
   let lockWanted = false, releaseLock = null;
   const fx = createFx();
+  const dbg = createDebug();   // 调试视图，见 debug.js。只读数据，不影响比赛
   const inBackground = () => performance.now() - lastDraw > BG_AFTER_MS;
   const logLines = [];   // 战报的文字，新的在前。页面上的战报和录像里的战报都从这里来
   // 录制。recState：off 没开；armed 已开启，等下一次开赛；recording 正在录；saving 正在存文件
@@ -755,6 +760,7 @@
       loading: true, busy: false, ended: false, endedClock: 0, slow: false, slowShown: false, slowEnd: false, advancing: false,
     };
     fx.reset();
+    dbg.newRound();
     const out = await m.pool.beginRound(round);
     if (match !== m || view !== v) return;
     for (const id of out) forfeitTank(round, round.tanks.find(t => t.id === id), 'out');
@@ -775,11 +781,14 @@
     if (r.tick >= Math.floor(v.dispT) + lead) return;
     v.busy = true;
     const alive = r.tanks.filter(t => t.alive);
+    // 调试视图：记下这一步之前的局面（只是读，不改任何东西）
+    dbg.before(r, alive, Math.floor(v.dispT) - DEBUG_KEEP);
     match.pool.decide(r, alive).then(results => {
       v.busy = false;
       if (view !== v || r.over) return; // 这期间重新开始了，或这局被手动跳过了
       results.forEach((res, i) => { if (res.timeout) forfeitTank(r, alive[i], 'timeout'); });
       advanceRound(r, alive, results);
+      dbg.after(r, alive, results);
       record(v);
       pump();
     });
@@ -1122,14 +1131,18 @@
     if (document.title !== t) document.title = t;
     renderScores();
     renderStats();
+    renderDebug();
     if (rec) renderRec();   // 按钮上的录制时长
   }
 
   function draw() {
     const v = match ? view : null;
     fitCanvas(v ? v.round : preview && preview.round);
-    if (v) drawScene(ctx, sceneOf(v), MARGIN);
-    else if (preview) {
+    if (v) {
+      const scene = sceneOf(v);
+      drawScene(ctx, scene, MARGIN);
+      dbg.draw(ctx, scene, MARGIN);   // 选中了要调试的坦克才会画东西。录像走的是另一张画布，不经过这里
+    } else if (preview) {
       const r = preview.round;
       drawScene(ctx, { cols: r.cols, rows: r.rows, walls: r.walls, tanks: r.tanks, a: preview.snap, pxScale: cssW ? W / cssW : 1 }, MARGIN);
     } else { ctx.fillStyle = '#f4f3ee'; ctx.fillRect(0, 0, W, H); }
@@ -1144,6 +1157,65 @@
     draw();
     requestAnimationFrame(frame);
   }
+
+  // ---------- 调试视图 ----------
+  // 点战场上的坦克（或在「调试」标签页里选），面板显示它每一帧看到的、决定的、算了多久。逻辑都在 debug.js
+  function renderDebug() {
+    if ($('debugPane').hidden) return;
+    if (!match || !view) { dbg.render(null); return; }
+    const tick = Math.floor(view.dispT);
+    dbg.render({
+      round: view.round, tick, frame: frameAt(view, tick), players: match.players,
+      roundNo: Math.min(match.totalRounds, match.roundIndex + 1), totalRounds: match.totalRounds,
+      finished: match.finished, ended: view.ended, limits: BOT_LIMITS,
+    });
+  }
+
+  function selectDebugTank(id) {
+    dbg.sel = id;
+    if (id != null) showTab('debug');
+    renderDebug();
+  }
+
+  // 鼠标位置对应地图上的哪一点，点中了哪辆坦克
+  function tankAtMouse(e) {
+    if (!match || !view || !cssW) return null;
+    const box = cv.getBoundingClientRect();
+    const k = W / cssW;   // 画布上 1 个 CSS 像素等于多少地图单位
+    const x = (e.clientX - box.left) * k - MARGIN, y = (e.clientY - box.top) * k - MARGIN;
+    return dbg.pick(view.round, frameAt(view, Math.floor(view.dispT)), x, y, Math.max(20, 18 * k));
+  }
+
+  // 暂停着往前走一帧（没暂停就先暂停）。画面走到下一个整数帧，模拟跟着补一步
+  function stepFrame() {
+    const v = view;
+    if (!match || match.finished || !v || v.loading) return;
+    if (running) { running = false; $('btnPause').textContent = '继续'; }
+    if (!v.ended) {
+      const speed = Number($('speed').value) || 1;
+      const target = Math.floor(v.dispT) + 1;
+      running = true;   // stepDisplay 和 pump 只在比赛进行时干活，借用一下
+      for (let n = 0; n < 400 && view === v && !v.ended && v.dispT < target; n++) {
+        const at = v.dispT;
+        stepDisplay(v, Math.min(4, 1000 * (target - v.dispT) / (speed * RULES.fps)));
+        if (v.dispT === at) break;   // 模拟还没算到这一帧，等它一下，再点一次
+      }
+      pump();
+      running = false;
+      fx.advance(1000 / RULES.fps, 1, false);
+    }
+    updateHud();
+  }
+
+  cv.addEventListener('click', e => {
+    const id = tankAtMouse(e);
+    if (id != null) selectDebugTank(id);
+  });
+  cv.addEventListener('mousemove', e => {
+    const want = tankAtMouse(e) != null ? 'pointer' : '';
+    if (cv.style.cursor !== want) cv.style.cursor = want;
+  });
+  dbg.mount($('debugPane'), { onSelect: selectDebugTank, onStep: stepFrame });
 
   // ---------- 录制比赛 ----------
   // 录的不是屏幕，是另外拼的一张固定版式的画面（战场 + 排行榜 + 战报），所以不用弹窗选窗口。
