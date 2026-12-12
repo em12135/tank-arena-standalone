@@ -133,7 +133,7 @@
       </select>
     </label>
     <label>局数 <input id="rounds" type="number" min="1" max="999" value="10"></label>
-    <label>种子 <input id="seed" type="number" value="2026"></label>
+    <label title="每次点「开始比赛」自动换一个新种子，这里显示的是这一场用的。想重看某一场，把它的种子填进来再点开始">种子 <input id="seed" type="number"></label>
     <span class="recbar">
       <button id="btnRec" title="开启后，下一次点「开始比赛」时开始录，整场打完自动停止并存成 mp4">录制比赛</button>
       <span class="where">保存到</span>
@@ -582,8 +582,16 @@
     }));
   }
 
-  function seedFor(roundIndex) {
-    const base = Number($('seed').value) || 0;
+  // 种子：每次点「开始比赛」都换一个新的，框里显示的就是这一场用的，战报第一行也会记下来。
+  // 想重看某一场，把那一场的种子填进框里再点开始，这一次就用填的这个。
+  // seedFresh：框里的种子还没被哪一场用过（刚打开页面时抽的，或者自己填的）
+  let seedFresh = true;
+  const newSeed = () => 1 + Math.floor(Math.random() * 999999);
+  const seedBox = () => { const t = $('seed').value.trim(); return t !== '' && Number.isFinite(Number(t)) ? Number(t) : null; };
+  $('seed').value = String(newSeed());
+
+  function seedFor(roundIndex, base) {
+    if (base === undefined) base = seedBox() || 0;
     return (base * 1000003 + roundIndex * 7919) >>> 0;
   }
 
@@ -657,6 +665,8 @@
   async function startMatch() {
     if (enabledSlots().length < 2) { $('status').textContent = '至少勾选 2 个选手'; return; }
     stopMatch();
+    // 框里的种子已经用过（或者被清空了）就换一个新的；没用过的（刚抽的、自己填的）这一场就用它
+    if (!seedFresh || seedBox() === null) { $('seed').value = String(newSeed()); seedFresh = true; }
     const token = startToken;
     // 要录制的话现在就准备。往文件夹里写可能要向浏览器要许可，得趁着这次点击去要，所以放在最前面
     const recPrep = recState === 'armed' ? prepareRecording() : null;
@@ -705,8 +715,10 @@
       }
       if (token !== startToken || recState !== 'armed') { pool.dispose(); recording.r.cancel(); return; }
     }
+    seedFresh = false;
     match = {
       players, pool,
+      seed: seedBox() || 0, // 这一场的种子。开打以后再改框里的数，影响的是下一场
       totalRounds: Math.max(1, Math.min(999, Number($('rounds').value) || 1)),
       roundIndex: 0,
       wins: {}, kills: {}, selfKills: {}, draws: 0,
@@ -717,6 +729,7 @@
     $('log').innerHTML = '';
     logLines.length = 0;
     showTab('log');
+    log('本场种子 ' + match.seed);
     if (recording) {
       rec = recording;
       recState = 'recording';
@@ -735,7 +748,7 @@
 
   async function startRound(index) {
     const m = match;
-    const round = createRound(m.players, seedFor(index), { round: index + 1, totalRounds: m.totalRounds, last: m.last });
+    const round = createRound(m.players, seedFor(index, m.seed), { round: index + 1, totalRounds: m.totalRounds, last: m.last });
     const v = view = {
       round, frames: [snapshot(round)], base: 0, hits: new Map(), events: [],
       dispT: 0, decisiveAt: null, lethal: new Set(), skipped: false,
@@ -1318,7 +1331,7 @@
   $('btnImportReplace').onclick = () => applyImport(true);
   $('btnImportAppend').onclick = () => applyImport(false);
   $('btnImportCancel').onclick = closeImport;
-  $('seed').oninput = refreshPreview;
+  $('seed').oninput = () => { seedFresh = true; refreshPreview(); };
   $('btnRec').onclick = toggleRec;
   $('btnRecDir').onclick = chooseRecDir;
   $('btnRecDirClear').onclick = () => { recDir = null; recStore.clear(); recMessage('录像会存到浏览器的下载文件夹'); renderRec(); };

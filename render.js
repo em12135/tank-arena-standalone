@@ -65,8 +65,9 @@
     return fx;
   }
 
-  // danger：0 到 1，圈外计时用掉了多少。大于 0 时在坦克外面画一圈红色倒计时
-  function drawTank(ctx, info, x, y, angle, alive, nameSize, danger, minX, maxX) {
+  // danger：0 到 1，圈外计时用掉了多少。大于 0 时在坦克外面画一圈红色倒计时。
+  // ammo：还能再打几发（场上最多同时有 RULES.maxBullets 发自己的子弹）；不给就不画。px：1 个 CSS 像素等于多少地图单位
+  function drawTank(ctx, info, x, y, angle, alive, nameSize, danger, minX, maxX, ammo, px) {
     if (alive && danger > 0) {
       ctx.save();
       ctx.strokeStyle = '#c62828';
@@ -128,6 +129,29 @@
     }
     ctx.fillText(info.name, nx, y - 13 - nameSize * 0.5);
     ctx.restore();
+
+    // 余弹：坦克下方一排小圆点，实心的是还能打的，空心的是已经打出去、还在场上飞的。
+    // 一发都不剩时整排变红，一眼能看出这辆车现在开不了炮
+    if (alive && ammo !== undefined) {
+      const n = RULES.maxBullets, r = Math.max(2.1, 1.8 * (px || 1)), step = r * 3;
+      const empty = ammo <= 0;
+      ctx.save();
+      ctx.lineWidth = Math.max(0.8, r * 0.45);
+      for (let i = 0; i < n; i++) {
+        ctx.beginPath();
+        ctx.arc(x + (i - (n - 1) / 2) * step, y + 21 + r, r, 0, Math.PI * 2);
+        if (i < ammo) {
+          ctx.globalAlpha = 0.95;
+          ctx.fillStyle = shade(info.color, -0.3);
+          ctx.fill();
+        } else {
+          ctx.globalAlpha = empty ? 0.9 : 0.55;
+          ctx.strokeStyle = empty ? '#c62828' : '#6b6862';
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
   }
 
   function findBullet(snap, id) {
@@ -386,9 +410,13 @@
       return { x: lerp(ta.x, tb.x, k), y: lerp(ta.y, tb.y, k), angle: ta.angle + TA.normAngle(tb.angle - ta.angle) * k, alive: ta.alive, zoneTicks: ta.zoneTicks };
     };
     const danger = p => (zone && zone.grace && p.zoneTicks > 0 ? Math.min(1, p.zoneTicks / zone.grace) : 0);
+    // 每辆坦克的余弹，按这一帧场上的子弹数出来
+    const flying = new Map();
+    for (const bl of a.bullets) flying.set(bl.ownerId, (flying.get(bl.ownerId) || 0) + 1);
+    const ammo = t => Math.max(0, RULES.maxBullets - (flying.get(t.id) || 0));
     scene.tanks.forEach((t, i) => { const p = pose(i); if (!p.alive) drawTank(ctx, t, p.x, p.y, p.angle, false, nameSize, 0, 2 - margin, W + margin - 2); });
     drawBullets(ctx, scene, colorOf);
-    scene.tanks.forEach((t, i) => { const p = pose(i); if (p.alive) drawTank(ctx, t, p.x, p.y, p.angle, true, nameSize, danger(p), 2 - margin, W + margin - 2); });
+    scene.tanks.forEach((t, i) => { const p = pose(i); if (p.alive) drawTank(ctx, t, p.x, p.y, p.angle, true, nameSize, danger(p), 2 - margin, W + margin - 2, ammo(t), px); });
     if (fx) drawBooms(ctx, fx);
     ctx.restore();
 
