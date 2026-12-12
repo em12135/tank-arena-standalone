@@ -214,24 +214,34 @@
   }
 
   // ---------- 编码 ----------
-  // 从清晰度高、压缩好的配置开始试，浏览器支持哪个用哪个。都不支持就返回 null
-  async function pickRecConfig(fps) {
+  // 先试每秒 60 帧（和页面一样流畅），不行再试 30 帧；每种帧数里先试 1080p 再试 720p。
+  // 浏览器支持哪个用哪个，都不支持就返回 null
+  async function pickRecConfig() {
     if (!global.VideoEncoder || !global.VideoFrame) return null;
-    const sizes = [[VIDEO_W, VIDEO_H, '28', 4000000], [1280, 720, '1f', 2500000]];
-    for (const [width, height, level, bitrate] of sizes) {
-      for (const profile of ['6400', '4d00', '42e0', '4200']) {
-        const cfg = { codec: 'avc1.' + profile + level, width, height, bitrate, framerate: fps, avc: { format: 'avc' } };
-        try {
-          const res = await global.VideoEncoder.isConfigSupported(cfg);
-          if (res && res.supported) return cfg;
-        } catch (e) { /* 这个不行，试下一个 */ }
+    // [宽, 高, 帧数, 码率, 可以用的 H.264 级别]
+    const modes = [
+      [VIDEO_W, VIDEO_H, 60, 6000000, ['2a', '32', '28']],
+      [1280, 720, 60, 4000000, ['20', '28', '1f']],
+      [VIDEO_W, VIDEO_H, 30, 4000000, ['28']],
+      [1280, 720, 30, 2500000, ['1f']],
+    ];
+    for (const [width, height, framerate, bitrate, levels] of modes) {
+      for (const level of levels) {
+        for (const profile of ['6400', '4d00', '42e0', '4200']) {
+          const cfg = { codec: 'avc1.' + profile + level, width, height, bitrate, framerate, avc: { format: 'avc' } };
+          try {
+            const res = await global.VideoEncoder.isConfigSupported(cfg);
+            if (res && res.supported) return cfg;
+          } catch (e) { /* 这个不行，试下一个 */ }
+        }
       }
     }
     return null;
   }
 
   // cfg：pickRecConfig 的结果。sink：openRecSink 的结果里的 sink
-  function createRecorder(cfg, fps, sink) {
+  function createRecorder(cfg, sink) {
+    const fps = cfg.framerate;
     const mux = createMp4Muxer({ width: cfg.width, height: cfg.height, fps });
     let description = null, failed = null, closed = false, sent = 0;
     sink.append(mux.header());
@@ -251,13 +261,13 @@
     });
     enc.configure(cfg);
     return {
-      width: cfg.width, height: cfg.height,
+      width: cfg.width, height: cfg.height, fps,
       get error() { return failed || sink.error(); },
-      // index：这是第几帧（按 fps 的格子数），中间可以跳号，跳过的那段时间画面停在上一帧。
-      // 编码器忙不过来时返回 false，这一帧没收，稍后再给
-      addFrame(canvas, index) {
+      // timeMs：这一帧在录像里的时刻。两帧之间隔多久都行，隔得久那段时间画面就停在前一帧。
+      // 编码器忙不过来时返回 false，这一帧没收
+      addFrame(canvas, timeMs) {
         if (failed || closed || enc.encodeQueueSize > 8) return false;
-        const frame = new global.VideoFrame(canvas, { timestamp: Math.round(index * 1e6 / fps), duration: Math.round(1e6 / fps) });
+        const frame = new global.VideoFrame(canvas, { timestamp: Math.round(timeMs * 1000), duration: Math.round(1e6 / fps) });
         try { enc.encode(frame, { keyFrame: sent % (fps * 2) === 0 }); sent++; }
         finally { frame.close(); }
         return true;
@@ -386,52 +396,35 @@
   //   board: { winRows, killRows, info },   // 排行榜，和页面上的一样
   //   log,                              // 战报，新的在前
   // }
-  function drawBroadcast(ctx, d) {
-    const W = VIDEO_W, H = VIDEO_H, PAD = 24, TOP = 76;
+  // 录像画面分两层画。底板：背景、进度、排行榜、战报，这些变得慢，一秒重画几次就够；
+  // 战场：每一帧都画。这样每秒 60 帧时，每帧只需要贴一次底板再画一遍战场。
+  const PAD = 24, ARENA_W = 1300, SIDE_X = PAD + ARENA_W + 16, STATUS_H = 54;
+
+  // d: { status, board: { winRows, killRows, info }, log }
+  function drawRecPanels(ctx, d) {
+    const W = VIDEO_W, H = VIDEO_H;
     ctx.save();
     ctx.fillStyle = '#e9e8e2';
     ctx.fillRect(0, 0, W, H);
 
-    // 顶上一行：标题和进度
+    // 左边：战场的底
+    panel(ctx, PAD, PAD, ARENA_W, H - PAD * 2, '#f4f3ee');
+
+    // 右上：第几局、用时
+    const sx = SIDE_X, sw2 = W - PAD - sx;
+    panel(ctx, sx, PAD, sw2, STATUS_H);
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.font = '700 30px ' + FONT;
+    ctx.font = '600 24px ' + FONT;
     ctx.fillStyle = '#222';
-    ctx.fillText(d.title, PAD + 4, TOP / 2 + 2);
-    if (d.status) {
-      ctx.font = '600 25px ' + FONT;
-      const tw = ctx.measureText(d.status).width;
-      panel(ctx, W - PAD - tw - 36, 16, tw + 36, 46);
-      ctx.fillStyle = '#222';
-      ctx.textAlign = 'right';
-      ctx.fillText(d.status, W - PAD - 18, 16 + 24);
-    }
+    ctx.fillText(fit(ctx, d.status || '', sw2 - 36), sx + 18, PAD + STATUS_H / 2 + 1);
 
-    // 左边：战场，等比缩放到放得下
-    const ax = PAD, ay = TOP, aw = 1300, ah = H - TOP - PAD;
-    panel(ctx, ax, ay, aw, ah, '#f4f3ee');
-    if (d.scene) {
-      const cs = TA.RULES.cellSize;
-      const sw = d.scene.cols * cs + d.margin * 2, sh = d.scene.rows * cs + d.margin * 2;
-      const s = Math.min((aw - 16) / sw, (ah - 16) / sh);
-      ctx.save();
-      roundRect(ctx, ax, ay, aw, ah, 10);
-      ctx.clip();
-      ctx.translate(ax + (aw - sw * s) / 2, ay + (ah - sh * s) / 2);
-      ctx.scale(s, s);
-      d.scene.pxScale = 1.35 / s;   // 战场上的名字、击杀提示比页面上略大，视频里看得清
-      TA.drawScene(ctx, d.scene, d.margin);
-      ctx.restore();
-    }
-
-    // 右上：排行榜，胜场榜和击杀榜并排
-    const sx = ax + aw + 16, sw2 = W - PAD - sx;
+    // 右中：排行榜，胜场榜和击杀榜并排
+    const TOP = PAD + STATUS_H + 14;
     const n = Math.max(d.board.winRows.length, 1);
     const rowH = n <= 8 ? 34 : 30;
     const bh = 56 + 28 + n * rowH + 14;
     panel(ctx, sx, TOP, sw2, bh);
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
     ctx.font = '700 23px ' + FONT;
     ctx.fillStyle = '#222';
     ctx.fillText('排行榜', sx + 18, TOP + 30);
@@ -444,7 +437,7 @@
     drawRank(ctx, '击杀榜', d.board.killRows, sx + 18 + colW + 20, TOP + 56, colW, rowH);
 
     // 右下：战报，新的在上面，放得下几行画几行
-    const ly = TOP + bh + 16, lh = H - PAD - ly;
+    const ly = TOP + bh + 14, lh = H - PAD - ly;
     panel(ctx, sx, ly, sw2, lh);
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
@@ -462,6 +455,22 @@
     ctx.restore();
   }
 
+  // 战场，等比缩放到左边那块放得下。画在底板上面
+  function drawRecArena(ctx, scene, margin) {
+    const ax = PAD, ay = PAD, aw = ARENA_W, ah = VIDEO_H - PAD * 2;
+    const cs = TA.RULES.cellSize;
+    const sw = scene.cols * cs + margin * 2, sh = scene.rows * cs + margin * 2;
+    const s = Math.min((aw - 16) / sw, (ah - 16) / sh);
+    ctx.save();
+    roundRect(ctx, ax, ay, aw, ah, 10);
+    ctx.clip();
+    ctx.translate(ax + (aw - sw * s) / 2, ay + (ah - sh * s) / 2);
+    ctx.scale(s, s);
+    scene.pxScale = 1.35 / s;   // 战场上的名字、击杀提示比页面上略大，视频里看得清
+    TA.drawScene(ctx, scene, margin);
+    ctx.restore();
+  }
+
   TA.REC_VIDEO = { width: VIDEO_W, height: VIDEO_H };
   TA.REC_NO_MP4 = NO_MP4;
   TA.createMp4Muxer = createMp4Muxer;
@@ -469,5 +478,6 @@
   TA.openRecSink = openRecSink;
   TA.pickRecConfig = pickRecConfig;
   TA.createRecorder = createRecorder;
-  TA.drawBroadcast = drawBroadcast;
+  TA.drawRecPanels = drawRecPanels;
+  TA.drawRecArena = drawRecArena;
 })(typeof window !== 'undefined' ? window : globalThis);

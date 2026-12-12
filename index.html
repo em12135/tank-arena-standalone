@@ -209,14 +209,14 @@
   'use strict';
   const { RULES, MAX_PLAYERS, mapSizeFor, createRound, advanceRound, forfeitTank, snapshot,
     createBotPool, BOT_LIMITS, createFx, drawScene, zoneRect, roundResults,
-    recStore, openRecSink, pickRecConfig, createRecorder, drawBroadcast, REC_VIDEO, REC_NO_MP4 } = TankArena;
+    recStore, openRecSink, pickRecConfig, createRecorder, drawRecPanels, drawRecArena, REC_VIDEO, REC_NO_MP4 } = TankArena;
   const TITLE = document.title;
   const NAME_MAX = 24;
   const EXPORT_FORMAT = 'tank-arena-contestants';
   const MARGIN = 24;
   const STORE_KEY = 'tank-arena-slots-v1';
   const SETTINGS_KEY = 'tank-arena-settings-v1';  // 页面上的选项（现在只有速度），下次打开沿用
-  const REC_FPS = 30;         // 录像每秒多少帧
+  const REC_PANEL_MS = 100;   // 录像里的进度、排行榜、战报隔多久重画一次
   const REC_TAIL_MS = 3000;   // 整场打完后再录多久，把冠军的横幅录进去
   const LEAD = 40;            // 模拟最多比画面领先多少步，这样画面能提前知道哪一发会决定胜负
   const KEEP = 12;            // 画面位置之前保留多少步快照，画拖尾用
@@ -567,7 +567,7 @@
   const logLines = [];   // 战报的文字，新的在前。页面上的战报和录像里的战报都从这里来
   // 录制。recState：off 没开；armed 已开启，等下一次开赛；recording 正在录；saving 正在存文件
   let recState = 'off';
-  let rec = null;        // 正在录的这一场：{ r, sink, note, canvas, ctx, clock, lastIdx, tail, tailEnd }
+  let rec = null;        // 正在录的这一场，见 prepareRecording()
   let recDir = null;     // 选好的文件夹。没选就是 null，录像存到浏览器的下载文件夹
 
   function enabledSlots() {
@@ -734,7 +734,7 @@
       rec = recording;
       recState = 'recording';
       recMessage((rec.note ? rec.note + '，这次存到浏览器的下载文件夹。' : '') +
-        '正在录制，整场打完自动停止并保存。请把这个页面留在前台，最小化或切到别的标签页可能让录像卡顿');
+        '正在录制（' + recording.r.width + '×' + recording.r.height + '，每秒 ' + recording.r.fps + ' 帧），整场打完自动停止并保存。请把这个页面留在前台，最小化或切到别的标签页可能让录像卡顿');
       renderRec();
     }
     running = true;
@@ -1173,33 +1173,72 @@
   }
 
   async function prepareRecording() {
-    const cfg = await pickRecConfig(REC_FPS);
+    const cfg = await pickRecConfig();
     if (!cfg) throw new Error(REC_NO_MP4);
     const d = new Date();
     const name = 'tank-arena-' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds()) + '.mp4';
     const { sink, note } = await openRecSink(recDir, name);
     let r;
-    try { r = createRecorder(cfg, REC_FPS, sink); }
+    try { r = createRecorder(cfg, sink); }
     catch (e) { await sink.abort(); throw e; }
-    const canvas = document.createElement('canvas');
-    canvas.width = r.width; canvas.height = r.height;
-    return { r, sink, note, canvas, ctx: canvas.getContext('2d'), clock: 0, lastIdx: -1, tail: false, tailEnd: 0 };
+    const mk = () => { const c = document.createElement('canvas'); c.width = r.width; c.height = r.height; return c; };
+    const canvas = mk(), panels = mk();
+    return {
+      r, sink, note, canvas, ctx: canvas.getContext('2d'), panels, pctx: panels.getContext('2d'), panelsAt: -1e9, status: '',
+      clock: 0,          // 录了多久（毫秒），暂停时不走
+      fps: r.fps,        // 现在按每秒多少帧取
+      last: -1,          // 上一帧是第几格（按 fps 的格子数）
+      t0: 0,             // 现在这套格子从录像的哪个时刻算起（中途降帧数时会换一套）
+      refused: 0,        // 编码器来不及、没收下的帧数
+      slowedAt: -1,      // 从录像的哪个时刻起降到了每秒 30 帧，没降过是 -1
+      tail: false, tailEnd: 0,
+    };
   }
 
-  // 每次推进比赛后调一次：到了该取下一帧的时候，就画一帧交给编码器
+  // 每次推进比赛后调一次，决定这一下要不要取一帧。
+  // 录像的帧排在等间隔的格子上。屏幕每刷新一次 tick 一次：哪一次离格子的时刻最近，就取哪一次的画面。
+  // 屏幕 60Hz、录像 60 帧时就是每次刷新取一帧，画面和时间一一对上；
+  // 不能简单地"过了格子线就取"，因为刷新的时刻正好压在线上，前后抖一点就会一会儿隔一次取、一会儿隔三次取，看着一顿一顿的。
   function recTick(dt, playing) {
     const x = rec;
     if (x.r.error) { failRecording(x.r.error); return; }
     if (match.finished && !x.tail) { x.tail = true; x.tailEnd = x.clock + REC_TAIL_MS; }
-    if (playing || x.tail) x.clock += dt;
-    const idx = Math.floor(x.clock * REC_FPS / 1000);
-    if (idx > x.lastIdx) {
-      const k = x.canvas.width / REC_VIDEO.width;
-      x.ctx.setTransform(k, 0, 0, k, 0, 0);
-      drawBroadcast(x.ctx, { title: TITLE, status: statusText() || '', scene: sceneOf(view), margin: MARGIN, board: boardData(), log: logLines });
-      if (x.r.addFrame(x.canvas, idx)) x.lastIdx = idx;
+    if ((playing || x.tail) && dt > 0) {
+      x.clock += dt;
+      const grid = 1000 / x.fps;
+      const want = (x.clock - x.t0) / grid;            // 现在走到第几格（带小数）
+      let idx = x.last + 1;
+      if (want >= idx - Math.min(0.5, dt / grid / 2)) {
+        // 落后一格以上：页面卡了一下，或者屏幕刷新比录像慢。跳到现在该在的那一格，中间那段画面停在上一帧
+        if (x.last < 0 || want - idx >= 1) idx = Math.max(idx, Math.round(want));
+        recFrame(x, idx);
+      }
     }
-    if (x.tail && x.clock >= x.tailEnd) finishRecording('done');
+    if (rec === x && x.tail && x.clock >= x.tailEnd) finishRecording('done');
+  }
+
+  function recFrame(x, idx) {
+    if (x.clock - x.panelsAt >= REC_PANEL_MS) {
+      const st = statusText();
+      if (st !== null) x.status = st;
+      x.pctx.setTransform(x.canvas.width / REC_VIDEO.width, 0, 0, x.canvas.width / REC_VIDEO.width, 0, 0);
+      drawRecPanels(x.pctx, { status: x.status, board: boardData(), log: logLines });
+      x.panelsAt = x.clock;
+    }
+    const k = x.canvas.width / REC_VIDEO.width;
+    x.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    x.ctx.drawImage(x.panels, 0, 0);
+    x.ctx.setTransform(k, 0, 0, k, 0, 0);
+    drawRecArena(x.ctx, sceneOf(view), MARGIN);
+    if (x.r.addFrame(x.canvas, x.t0 + idx * 1000 / x.fps)) { x.last = idx; return; }
+    // 编码器没收：这台电脑压不了这么快。每秒 60 帧时攒够半秒的量，就改成每秒 30 帧均匀地录，比一直随机丢帧顺
+    x.refused++;
+    if (x.fps > 30 && x.refused >= 30) {
+      x.t0 += (x.last + 1) * 1000 / x.fps;
+      x.fps = 30;
+      x.last = -1;
+      x.slowedAt = x.clock;
+    }
   }
 
   // 停止录制并存文件。why：done 整场打完；manual 手动停；stopped 比赛被重新开始
@@ -1212,8 +1251,11 @@
     if (match && match.finished) stopClock();
     x.r.stop().then(info => {
       if (!info) { recMessage('录制时间太短，没有存文件'); return; }
+      // 编码跟不上的情况要说出来，不然只会觉得录像不顺、不知道为什么
+      const slow = x.slowedAt >= 0 ? '。这台电脑压每秒 60 帧来不及，从 ' + mmss(x.slowedAt) + ' 起改成了每秒 30 帧'
+        : x.refused > 5 ? '。有 ' + x.refused + ' 帧电脑来不及压，没录进去' : '';
       recMessage('录像已保存：' + info.name + '（' + mmss(info.seconds * 1000) + '，' + (info.bytes / 1048576).toFixed(1) + ' MB），在' + whereText(x.sink) +
-        (why === 'done' ? '' : '。只有停下之前的部分'));
+        (why === 'done' ? '' : '。只有停下之前的部分') + slow);
     }, e => {
       recMessage('录像没存成：' + ((e && e.message) || e), true);
     }).then(() => { recState = 'off'; renderRec(); });
