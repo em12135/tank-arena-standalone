@@ -59,6 +59,13 @@
       fx.booms.push({ x, y, t0: fx.clock, big: false, quiet: true, parts });
     };
 
+    // 血量模式里中弹但没被击毁：命中点溅几点火星，不炸、不留焦痕、不抖画面
+    fx.hit = function (x, y) {
+      const parts = [];
+      for (let i = 0; i < 9; i++) parts.push({ kind: 'spark', a: rnd() * Math.PI * 2, dist: 12 + rnd() * 20, size: 1.2 + rnd() * 1.1, life: 200 + rnd() * 220, col: FIRE[1 + Math.floor(rnd() * 3)] });
+      fx.booms.push({ x, y, t0: fx.clock, big: false, quiet: true, parts });
+    };
+
     // parts: [{ text, color? }]
     fx.notify = function (parts) { fx.feed.push({ parts, t0: fx.clock }); };
     fx.setBanner = function (parts) { fx.banner = parts ? { parts, t0: fx.clock } : null; };
@@ -152,6 +159,28 @@
       }
       ctx.restore();
     }
+  }
+
+  // 血量模式（每辆坦克不止 1 点血）：余弹圆点下面再画一排小方格，实心的是还剩的血。只剩 1 点时变红
+  function drawHp(ctx, x, y, hp, max, px) {
+    const r = Math.max(2.1, 1.8 * (px || 1));
+    const w = r * 2.4, h = r * 1.5, gap = r * 0.6, top = y + 21 + r * 2 + r * 1.2;
+    const left = x - (max * w + (max - 1) * gap) / 2;
+    ctx.save();
+    ctx.lineWidth = Math.max(0.8, r * 0.4);
+    for (let i = 0; i < max; i++) {
+      const sx = left + i * (w + gap);
+      if (i < hp) {
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = hp <= 1 ? '#c62828' : '#2e8b4a';
+        ctx.fillRect(sx, top, w, h);
+      } else {
+        ctx.globalAlpha = 0.6;
+        ctx.strokeStyle = '#6b6862';
+        ctx.strokeRect(sx, top, w, h);
+      }
+    }
+    ctx.restore();
   }
 
   function findBullet(snap, id) {
@@ -340,6 +369,7 @@
   //   zone,                 // { x, y, w, h, grace }：已经开始收缩的安全区，没开始缩就不给
   //   fx,                   // createFx() 的结果，可以没有
   //   pxScale,              // 画布上 1 个 CSS 像素等于多少地图单位，用来让文字大小不随地图缩放变化
+  //   hp,                   // 这一局每辆坦克开局几点血。大于 1 才画血量，可以没有
   // }
   function drawScene(ctx, scene, margin) {
     const cs = RULES.cellSize;
@@ -407,7 +437,7 @@
     const pose = i => {
       const ta = a.tanks[i], tb = b && b.tanks[i];
       if (!tb || k === 0) return ta;
-      return { x: lerp(ta.x, tb.x, k), y: lerp(ta.y, tb.y, k), angle: ta.angle + TA.normAngle(tb.angle - ta.angle) * k, alive: ta.alive, zoneTicks: ta.zoneTicks };
+      return { x: lerp(ta.x, tb.x, k), y: lerp(ta.y, tb.y, k), angle: ta.angle + TA.normAngle(tb.angle - ta.angle) * k, alive: ta.alive, zoneTicks: ta.zoneTicks, hp: ta.hp };
     };
     const danger = p => (zone && zone.grace && p.zoneTicks > 0 ? Math.min(1, p.zoneTicks / zone.grace) : 0);
     // 每辆坦克的余弹，按这一帧场上的子弹数出来
@@ -416,7 +446,12 @@
     const ammo = t => Math.max(0, RULES.maxBullets - (flying.get(t.id) || 0));
     scene.tanks.forEach((t, i) => { const p = pose(i); if (!p.alive) drawTank(ctx, t, p.x, p.y, p.angle, false, nameSize, 0, 2 - margin, W + margin - 2); });
     drawBullets(ctx, scene, colorOf);
-    scene.tanks.forEach((t, i) => { const p = pose(i); if (p.alive) drawTank(ctx, t, p.x, p.y, p.angle, true, nameSize, danger(p), 2 - margin, W + margin - 2, ammo(t), px); });
+    scene.tanks.forEach((t, i) => {
+      const p = pose(i);
+      if (!p.alive) return;
+      drawTank(ctx, t, p.x, p.y, p.angle, true, nameSize, danger(p), 2 - margin, W + margin - 2, ammo(t), px);
+      if (scene.hp > 1 && p.hp > 0) drawHp(ctx, p.x, p.y, p.hp, scene.hp, px);
+    });
     if (fx) drawBooms(ctx, fx);
     ctx.restore();
 

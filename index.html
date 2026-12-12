@@ -165,6 +165,15 @@
         <option value="league">循环赛（两两单挑）</option>
       </select>
     </label>
+    <label title="每辆坦克几点血，中一发扣 1 点，扣完才被击毁。「一发就死」是原来的玩法。正在打的这一场不受影响，下一次点「开始比赛」时生效；「提示词」里的说明会跟着变">血量
+      <select id="hp">
+        <option value="1" selected>一发就死</option>
+        <option value="2">2 点血</option>
+        <option value="3">3 点血</option>
+        <option value="4">4 点血</option>
+        <option value="5">5 点血</option>
+      </select>
+    </label>
     <label title="每次点「开始比赛」自动换一个新种子，这里显示的是这一场用的。想重看某一场，把它的种子填进来再点开始">种子 <input id="seed" type="number"></label>
     <span class="recbar">
       <button id="btnRec" title="开启后，下一次点「开始比赛」时开始录，整场打完自动停止并存成 mp4">录制比赛</button>
@@ -242,7 +251,7 @@
 <script>
 (function () {
   'use strict';
-  const { RULES, MAX_PLAYERS, mapSizeFor, createRound, advanceRound, forfeitTank, snapshot,
+  const { RULES, MAX_PLAYERS, MAX_HP, mapSizeFor, createRound, advanceRound, forfeitTank, snapshot,
     createBotPool, BOT_LIMITS, createFx, drawScene, zoneRect, roundResults,
     recStore, openRecSink, pickRecConfig, createRecorder, drawRecPanels, drawRecArena, REC_VIDEO, REC_NO_MP4,
     createDebug, DEBUG_KEEP } = TankArena;
@@ -307,6 +316,9 @@
   if (settings.format === 'duel') $('format').value = 'duel';
   if (settings.duel === 'league') $('duelKind').value = 'league';
   $('duelWrap').hidden = $('format').value !== 'duel';
+  // 血量：一发就死（1 点血），或者每辆坦克 2 到 5 点血。上次选的下次沿用，没选过就是一发就死
+  if (Array.from($('hp').options).some(o => o.value === String(settings.hp))) $('hp').value = String(settings.hp);
+  const hpNow = () => Math.max(1, Math.min(MAX_HP, Math.floor(Number($('hp').value)) || 1));
   // 'ffa' 混战；'pair' 勾选的选手里排在最前面的两位单挑；'league' 勾选的选手两两单挑
   const formatNow = () => ($('format').value !== 'duel' ? 'ffa' : $('duelKind').value === 'league' ? 'league' : 'pair');
 
@@ -832,7 +844,7 @@
     const players = makePlayers(f);
     // 循环赛每局只有一对上场，预览的是第一对的第一张地图
     const first = f === 'league' ? players.slice(0, 2) : players;
-    const round = first.length ? createRound(first, seedFor(0)) : null;
+    const round = first.length ? createRound(first, seedFor(0), { hp: hpNow(), rotateSeed: seedBox() || 0 }) : null;
     preview = round && { round, snap: snapshot(round) };
     $('status').textContent = players.length < 2 ? '至少勾选 2 个选手' : '准备就绪，点「开始比赛」';
   }
@@ -961,6 +973,7 @@
       format: fmt, schedule, perPair,
       h2h: schedule ? schedule.map(() => ({ a: 0, b: 0, draws: 0 })) : null,   // 循环赛每一对的比分
       seed: seedBox() || 0, // 这一场的种子。开打以后再改框里的数，影响的是下一场
+      hp: hpNow(),          // 这一场每辆坦克几点血，同样是开打时定下
       totalRounds: schedule ? schedule.length * perPair : perPair,
       roundIndex: 0,
       wins: {}, kills: {}, selfKills: {}, draws: 0,
@@ -975,6 +988,7 @@
     log(fmt === 'ffa' ? '赛制：混战，' + players.length + ' 位选手'
       : fmt === 'pair' ? '赛制：1 对 1，' + players[0].name + ' 对 ' + players[1].name
       : '赛制：1 对 1 循环赛，' + players.length + ' 位选手 ' + schedule.length + ' 组，每组 ' + perPair + ' 局');
+    if (match.hp > 1) log('血量：每辆坦克 ' + match.hp + ' 点血，中一发扣 1 点');
     if (recording) {
       rec = recording;
       recState = 'recording';
@@ -999,7 +1013,7 @@
     // 循环赛：这一局只有这一对上场。每一对都从同样的那几张地图打起，告诉选手的「第几局」也按这一对自己的算
     const pair = pairAt(m, index);
     const k = pair ? index % m.perPair : index;
-    const round = createRound(pair || m.players, seedFor(k, m.seed), { round: k + 1, totalRounds: m.perPair, last: m.last });
+    const round = createRound(pair || m.players, seedFor(k, m.seed), { round: k + 1, totalRounds: m.perPair, last: m.last, hp: m.hp, rotateSeed: m.seed });
     const v = view = {
       round, frames: [snapshot(round)], base: 0, hits: new Map(), events: [],
       dispT: 0, decisiveAt: null, lethal: new Set(), skipped: false,
@@ -1051,7 +1065,7 @@
       // 画面播到第几步时这件事才算发生
       ev.showAt = ev.type === 'end' ? ev.tick : ev.tick + 1;
       v.events.push(ev);
-      if (ev.type === 'kill') {
+      if (ev.type === 'kill' || ev.type === 'hit') {
         let m = v.hits.get(ev.tick);
         if (!m) v.hits.set(ev.tick, m = new Map());
         m.set(ev.bulletId, { x: ev.x, y: ev.y });
@@ -1112,6 +1126,10 @@
         log('[' + t + '] ' + nameOf(ev.killerId) + ' 击毁了 ' + nameOf(ev.victimId));
         fx.notify([tag(ev.killerId), { text: '击毁' }, tag(ev.victimId)]);
       }
+    } else if (ev.type === 'hit') {
+      // 血量模式：中弹但还没被击毁
+      fx.hit(ev.x, ev.y);
+      log('[' + t + '] ' + (ev.attackerId === ev.victimId ? nameOf(ev.victimId) + ' 被自己的反弹子弹打中' : nameOf(ev.attackerId) + ' 打中了 ' + nameOf(ev.victimId)) + '，还剩 ' + ev.hp + ' 点血');
     } else if (ev.type === 'zone') {
       const pos = posOf(ev.victimId);
       fx.explode(pos.x, pos.y, playerOf(ev.victimId).color, false);
@@ -1392,7 +1410,7 @@
       cols: r.cols, rows: r.rows, walls: r.walls, tanks: r.tanks,
       a: frameAt(v, i), b: frameAt(v, i + 1), k: v.dispT - i,
       frameAt: tick => frameAt(v, tick), hits: v.hits.get(i), lethal: v.lethal,
-      fx, pxScale: cssW ? W / cssW : 1,
+      fx, pxScale: cssW ? W / cssW : 1, hp: rules.tankHp,
     };
   }
 
@@ -1432,7 +1450,7 @@
       dbg.draw(ctx, scene, MARGIN);   // 选中了要调试的坦克才会画东西。录像走的是另一张画布，不经过这里
     } else if (preview) {
       const r = preview.round;
-      drawScene(ctx, { cols: r.cols, rows: r.rows, walls: r.walls, tanks: r.tanks, a: preview.snap, pxScale: cssW ? W / cssW : 1 }, MARGIN);
+      drawScene(ctx, { cols: r.cols, rows: r.rows, walls: r.walls, tanks: r.tanks, a: preview.snap, pxScale: cssW ? W / cssW : 1, hp: r.shared.rules.tankHp }, MARGIN);
     } else { ctx.fillStyle = '#f4f3ee'; ctx.fillRect(0, 0, W, H); }
   }
 
@@ -1667,6 +1685,7 @@
   function buildPrompt() {
     const R = RULES;
     const secs = BOT_LIMITS.decideMs / 1000;
+    const hp = hpNow();
     return [
       '你在参加一个 2D 俯视角迷宫坦克对战，对手是其他 AI 写的坦克。请用 JavaScript 写出你的坦克 AI，只输出代码，不要解释。',
       '',
@@ -1686,13 +1705,13 @@
       '【state 结构】',
       '{',
       '  tick, maxTicks,            // 当前帧号；本局帧数上限（9×6 地图为 ' + R.maxTicks + '，地图越大越长）。因为有缩圈，每局都会在这之前结束',
-      '  me: { id, name, x, y, angle, cooldown, bulletsLeft, zoneTicks },',
-      '                             // cooldown 为 0 且 bulletsLeft > 0 时 fire 才会生效；zoneTicks 是本局在安全区外累计待过的帧数',
-      '  enemies: [{ id, name, x, y, angle, zoneTicks }],   // 仍存活的敌人，可能有 1 到 ' + (MAX_PLAYERS - 1) + ' 个，混战时注意别被围攻',
+      '  me: { id, name, x, y, angle, cooldown, bulletsLeft, zoneTicks, hp },',
+      '                             // cooldown 为 0 且 bulletsLeft > 0 时 fire 才会生效；zoneTicks 是本局在安全区外累计待过的帧数；hp 是现在还剩几点血',
+      '  enemies: [{ id, name, x, y, angle, zoneTicks, hp }],   // 仍存活的敌人，可能有 1 到 ' + (MAX_PLAYERS - 1) + ' 个，混战时注意别被围攻',
       '  bullets: [{ x, y, vx, vy, ownerId, age, ttl }],   // 场上所有子弹，包括自己的；ttl 是剩余帧数',
       '  walls: [{ x, y, w, h }],   // 所有墙，轴对齐矩形（左上角 + 宽高），墙厚 ' + R.wallThickness,
       '  maze: { cols, rows, cellSize, cells },   // cells[r][c] = { top, right, bottom, left }，true 表示该侧有墙',
-      '  rules: { ... },            // 下面这些数值的对象形式，另含本局的 cols、rows、width、height、zoneStart、zoneClose、zoneGrace',
+      '  rules: { ... },            // 下面这些数值的对象形式（fps、cellSize、wallThickness、tankRadius、tankSpeed、turnSpeed、bulletSpeed、bulletRadius、bulletLife、fireCooldown、maxBullets、ownBulletGrace、tankHp），另含本局的 cols、rows、width、height、zoneStart、zoneClose、zoneGrace',
       '  memory: {},                // 本局内跨帧保留的对象，随便读写，每局开始时重置',
       '  zone: { x, y, w, h },      // 当前的安全区（轴对齐矩形），见下面的缩圈规则',
       '  random,                    // 函数：state.random() 返回 0 到 1 之间的随机数。需要随机时请用它而不是 Math.random()，它跟着比赛种子走，同一个种子可以完整重放一局',
@@ -1701,14 +1720,16 @@
       '  lastResult                 // 上一局你的结果，第 1 局为 null：{ winnerId, survived, killerId, kills }',
       '                             // winnerId 平局时为 null；killerId 是击毁你的坦克 id（等于你自己的 id 表示被自己的子弹打死，没被子弹打死为 null）；kills 是你上一局的击杀数',
       '}',
-      'walls、maze、rules 是只读的冻结对象。',
+      'walls、maze、rules 是只读的冻结对象。规则里的数值以后可能调整，代码里请从 state.rules 读取，不要把下面的数字写死。',
       '',
       '【规则】',
       '- 坦克按半径 ' + R.tankRadius + ' 的圆做碰撞，撞墙会沿墙滑动，坦克之间会互相推开',
       '- 子弹从坦克中心射出，半径 ' + R.bulletRadius + '，速度 ' + R.bulletSpeed + ' 像素/帧，碰墙反弹（撞横墙 vy 取反，撞竖墙 vx 取反，正撞墙角则原路弹回），存活 ' + R.bulletLife + ' 帧',
       '- 开火冷却 ' + R.fireCooldown + ' 帧，每辆坦克场上最多同时存在 ' + R.maxBullets + ' 颗自己的子弹',
-      '- 任何子弹碰到坦克都会摧毁它，包括自己的子弹（发射后前 ' + R.ownBulletGrace + ' 帧对自己无效）',
-      '- 地图每局随机生成，但上下、左右都镜像对称，出生点和初始朝向也按对称摆放，所以同一局里各选手的条件对等（参赛人数是奇数时会空出一个对称位）',
+      hp > 1
+        ? '- 血量：每辆坦克开局有 rules.tankHp 点血（本场是 ' + hp + '）。任何子弹碰到坦克都会扣它 1 点血，然后这颗子弹消失，包括自己的子弹（发射后前 ' + R.ownBulletGrace + ' 帧对自己无效）；扣到 0 坦克被摧毁，击杀记在打出最后一发的坦克头上。me.hp 和 enemies[].hp 是当前血量。血量由主办方设置，也可能是 1（一发就死），请按 rules.tankHp 来写'
+        : '- 任何子弹碰到坦克都会摧毁它，包括自己的子弹（发射后前 ' + R.ownBulletGrace + ' 帧对自己无效）。血量由主办方设置：rules.tankHp 是每辆坦克开局的血量（本场是 1，也就是一发就死），me.hp 和 enemies[].hp 是当前血量；大于 1 时，中一发扣 1 点血并且这颗子弹消失，扣到 0 才被摧毁。请按 rules.tankHp 来写，不要假定一定是 1',
+      '- 地图每局随机生成，但上下、左右都镜像对称，出生点也按对称摆放（参赛人数是奇数时会空出一个对称位）。开局时任意两辆坦克之间都没有直线视野。初始朝向每辆坦克各自随机，开局先看 me.angle，不要假定朝哪边。一场比赛里各选手轮流坐不同的出生点',
       '- 地图不全是一格宽的走廊：正中央一定有一块没有墙的开阔区，其他位置也可能有。开阔区里没有掩体，要靠走位躲子弹，也适合打反弹',
       '- 缩圈：第 rules.zoneStart 帧（本局帧数上限的 ' + Math.round(R.zoneStartRatio * 100) + '%）之前安全区是整张地图；之后安全区朝地图正中心匀速收缩，到第 rules.zoneClose 帧缩成一个点。坦克中心在 state.zone 之外的每一帧，zoneTicks 加 1（累计，回到圈内不清零）；累计到 rules.zoneGrace（' + R.zoneGrace + '）帧，坦克被淘汰，不算任何人的击杀。缩圈比坦克慢得多，但迷宫里要绕路，别等到最后才往中间走',
       '- 最后存活的坦克获胜。只有最后几辆坦克在同一帧一起出局才算平局',
@@ -1742,6 +1763,13 @@
     saveSettings();
     $('duelWrap').hidden = $('format').value !== 'duel';
     refreshCards();
+    refreshPreview();
+  };
+  // 换血量：记下来，地图预览和提示词跟着变。正在打的这一场不受影响
+  $('hp').onchange = () => {
+    settings.hp = $('hp').value;
+    saveSettings();
+    $('prompt').value = buildPrompt();
     refreshPreview();
   };
   $('rounds').oninput = updateSlotCount;   // 循环赛的总局数跟着局数变
