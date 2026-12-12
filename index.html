@@ -177,6 +177,12 @@
         <option value="5">5 点血</option>
       </select>
     </label>
+    <label title="地图风格。「迷宫」是原来的地图，走廊多；「开阔」把墙拆掉一大半、空地更大，坦克更容易撞到一起，混战时更常出现三四辆打成一团。混战和 1 对 1 都按这里选的来。正在打的这一场不受影响，下一次点「开始比赛」时生效；想按种子重看某一场，这里要选回那一场用的风格">地图
+      <select id="mapStyle">
+        <option value="maze" selected>迷宫</option>
+        <option value="open">开阔</option>
+      </select>
+    </label>
     <label title="每次点「开始比赛」自动换一个新种子，这里显示的是这一场用的。想重看某一场，把它的种子填进来再点开始">种子 <input id="seed" type="number"></label>
     <span class="recbar">
       <button id="btnRec" title="开启后，下一次点「开始比赛」时开始录，整场打完自动停止并存成 mp4">录制比赛</button>
@@ -333,6 +339,9 @@
   // 血量：一发就死（1 点血），或者每辆坦克 2 到 5 点血。上次选的下次沿用，没选过就是一发就死
   if (Array.from($('hp').options).some(o => o.value === String(settings.hp))) $('hp').value = String(settings.hp);
   const hpNow = () => Math.max(1, Math.min(MAX_HP, Math.floor(Number($('hp').value)) || 1));
+  // 地图风格：迷宫（原来的地图）或开阔（墙少、空地大）。上次选的下次沿用，没选过或者存的值认不出来就是迷宫
+  if (Array.from($('mapStyle').options).some(o => o.value === String(settings.map))) $('mapStyle').value = String(settings.map);
+  const mapNow = () => ($('mapStyle').value === 'open' ? 'open' : 'maze');
   // 'ffa' 混战；'pair' 没下场的选手里排在最前面的两位单挑；'league' 没下场的选手两两单挑
   const formatNow = () => ($('format').value !== 'duel' ? 'ffa' : $('duelKind').value === 'league' ? 'league' : 'pair');
 
@@ -861,7 +870,7 @@
     const players = makePlayers(f);
     // 循环赛每局只有一对上场，预览的是第一对的第一张地图
     const first = f === 'league' ? players.slice(0, 2) : players;
-    const round = first.length ? createRound(first, seedFor(0), { hp: hpNow(), rotateSeed: seedBox() || 0 }) : null;
+    const round = first.length ? createRound(first, seedFor(0), { hp: hpNow(), rotateSeed: seedBox() || 0, mapStyle: mapNow() }) : null;
     preview = round && { round, snap: snapshot(round) };
     $('status').textContent = players.length < 2 ? '至少要有 2 个选手没下场' : '准备就绪，点「开始比赛」';
   }
@@ -991,6 +1000,7 @@
       h2h: schedule ? schedule.map(() => ({ a: 0, b: 0, draws: 0 })) : null,   // 循环赛每一对的比分
       seed: seedBox() || 0, // 这一场的种子。开打以后再改框里的数，影响的是下一场
       hp: hpNow(),          // 这一场每辆坦克几点血，同样是开打时定下
+      map: mapNow(),        // 这一场的地图风格（'maze' 迷宫 / 'open' 开阔），同样是开打时定下
       totalRounds: schedule ? schedule.length * perPair : perPair,
       roundIndex: 0,
       wins: {}, kills: {}, selfKills: {}, draws: 0,
@@ -1006,6 +1016,7 @@
       : fmt === 'pair' ? '赛制：1 对 1，' + players[0].name + ' 对 ' + players[1].name
       : '赛制：1 对 1 循环赛，' + players.length + ' 位选手 ' + schedule.length + ' 组，每组 ' + perPair + ' 局');
     if (match.hp > 1) log('血量：每辆坦克 ' + match.hp + ' 点血，中一发扣 1 点');
+    if (match.map === 'open') log('地图：开阔（墙少、空地大）。想按种子重看这一场，「地图」要选「开阔」');
     if (recording) {
       rec = recording;
       recState = 'recording';
@@ -1030,7 +1041,7 @@
     // 循环赛：这一局只有这一对上场。每一对都从同样的那几张地图打起，告诉选手的「第几局」也按这一对自己的算
     const pair = pairAt(m, index);
     const k = pair ? index % m.perPair : index;
-    const round = createRound(pair || m.players, seedFor(k, m.seed), { round: k + 1, totalRounds: m.perPair, last: m.last, hp: m.hp, rotateSeed: m.seed });
+    const round = createRound(pair || m.players, seedFor(k, m.seed), { round: k + 1, totalRounds: m.perPair, last: m.last, hp: m.hp, rotateSeed: m.seed, mapStyle: m.map });
     const v = view = {
       round, frames: [snapshot(round)], base: 0, hits: new Map(), events: [],
       dispT: 0, decisiveAt: null, lethal: new Set(), skipped: false,
@@ -1703,6 +1714,7 @@
     const R = RULES;
     const secs = BOT_LIMITS.decideMs / 1000;
     const hp = hpNow();
+    const open = mapNow() === 'open';
     return [
       '你在参加一个 2D 俯视角迷宫坦克对战，对手是其他 AI 写的坦克。请用 JavaScript 写出你的坦克 AI，只输出代码，不要解释。',
       '',
@@ -1728,7 +1740,7 @@
       '  bullets: [{ x, y, vx, vy, ownerId, age, ttl }],   // 场上所有子弹，包括自己的；ttl 是剩余帧数',
       '  walls: [{ x, y, w, h }],   // 所有墙，轴对齐矩形（左上角 + 宽高），墙厚 ' + R.wallThickness,
       '  maze: { cols, rows, cellSize, cells },   // cells[r][c] = { top, right, bottom, left }，true 表示该侧有墙',
-      '  rules: { ... },            // 下面这些数值的对象形式（fps、cellSize、wallThickness、tankRadius、tankSpeed、turnSpeed、bulletSpeed、bulletRadius、bulletLife、fireCooldown、maxBullets、ownBulletGrace、tankHp），另含本局的 cols、rows、width、height、zoneStart、zoneClose、zoneGrace',
+      '  rules: { ... },            // 下面这些数值的对象形式（fps、cellSize、wallThickness、tankRadius、tankSpeed、turnSpeed、bulletSpeed、bulletRadius、bulletLife、fireCooldown、maxBullets、ownBulletGrace、tankHp），另含本局的 cols、rows、width、height、zoneStart、zoneClose、zoneGrace、mapStyle',
       '  memory: {},                // 本局内跨帧保留的对象，随便读写，每局开始时重置',
       '  zone: { x, y, w, h },      // 当前的安全区（轴对齐矩形），见下面的缩圈规则',
       '  random,                    // 函数：state.random() 返回 0 到 1 之间的随机数。需要随机时请用它而不是 Math.random()，它跟着比赛种子走，同一个种子可以完整重放一局',
@@ -1748,6 +1760,7 @@
         : '- 任何子弹碰到坦克都会摧毁它，包括自己的子弹（发射后前 ' + R.ownBulletGrace + ' 帧对自己无效）。血量由主办方设置：rules.tankHp 是每辆坦克开局的血量（本场是 1，也就是一发就死），me.hp 和 enemies[].hp 是当前血量；大于 1 时，中一发扣 1 点血并且这颗子弹消失，扣到 0 才被摧毁。请按 rules.tankHp 来写，不要假定一定是 1',
       '- 地图每局随机生成，但上下、左右都镜像对称，出生点也按对称摆放（参赛人数是奇数时会空出一个对称位）。开局时任意两辆坦克之间都没有直线视野。初始朝向每辆坦克各自随机，开局先看 me.angle，不要假定朝哪边。一场比赛里各选手轮流坐不同的出生点',
       '- 地图不全是一格宽的走廊：正中央一定有一块没有墙的开阔区，其他位置也可能有。开阔区里没有掩体，要靠走位躲子弹，也适合打反弹',
+      '- 地图风格由主办方设置，rules.mapStyle 是 \'maze\' 或 \'open\'（本场是 \'' + (open ? 'open' : 'maze') + '\'）。maze 是迷宫：走廊多，墙是主要的掩体；open 是开阔：墙只剩下迷宫的一半左右，中央的开阔区更大、别处的空地也更多，直线视野远，混战时更容易被第三辆坦克打到。两种风格的接口和其他规则完全一样，墙和格子照常从 state.walls、state.maze 读取，不要假定一定有走廊可躲',
       '- 缩圈：第 rules.zoneStart 帧（本局帧数上限的 ' + Math.round(R.zoneStartRatio * 100) + '%）之前安全区是整张地图；之后安全区朝地图正中心匀速收缩，到第 rules.zoneClose 帧缩成一个点。坦克中心在 state.zone 之外的每一帧，zoneTicks 加 1（累计，回到圈内不清零）；累计到 rules.zoneGrace（' + R.zoneGrace + '）帧，坦克被淘汰，不算任何人的击杀。缩圈比坦克慢得多，但迷宫里要绕路，别等到最后才往中间走',
       '- 最后存活的坦克获胜。只有最后几辆坦克在同一帧一起出局才算平局',
       '- 赛制可能是多人混战，也可能是 1 对 1 单挑（这时 enemies 里只有 1 个对手）。1 对 1 循环赛里你会轮流对上不同的对手，round、totalRounds 按当前这个对手算，matchMemory 在换对手后仍然保留，可以用 enemies[0].name 分开记',
@@ -1780,6 +1793,13 @@
     saveSettings();
     $('duelWrap').hidden = $('format').value !== 'duel';
     refreshCards();
+    refreshPreview();
+  };
+  // 换地图风格：记下来，地图预览和提示词跟着变。正在打的这一场不受影响
+  $('mapStyle').onchange = () => {
+    settings.map = mapNow();
+    saveSettings();
+    $('prompt').value = buildPrompt();
     refreshPreview();
   };
   // 换血量：记下来，地图预览和提示词跟着变。正在打的这一场不受影响

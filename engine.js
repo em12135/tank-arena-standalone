@@ -27,6 +27,14 @@
     zoneGrace: 180,       // 在安全区外累计停留这么多帧就被淘汰
   });
 
+  // 地图风格。maze 是原来的迷宫，数值就是上面 RULES 里的两个比例；open 是「开阔」：墙拆得多、空地大，
+  // 坦克更容易撞到一起，混战时第三辆更常卷进别人的交火。开一局时用 info.mapStyle 指定，见 createRound。
+  // 同一个种子在 maze 下生成的地图和加这个开关之前一模一样
+  const MAP_STYLES = Object.freeze({
+    maze: Object.freeze({ extraOpenRatio: RULES.extraOpenRatio, plazaMaxRatio: RULES.plazaMaxRatio, open: false }),
+    open: Object.freeze({ extraOpenRatio: 0.5, plazaMaxRatio: 0.5, open: true }),
+  });
+
   // 4 人以内 9×6，之后每多 2 人加 2 列 1 行，12 人时 17×10
   function mapSizeFor(n) {
     const extra = Math.ceil(Math.max(0, n - 4) / 2);
@@ -121,8 +129,9 @@
 
   // cells[r][c] = { top, right, bottom, left }，true 表示这一侧有墙。
   // 先挖开阔区，再用「成组拆墙」的办法把全图连通（每次拆一面墙连同它的镜像），最后再随机多拆几组制造环路。
-  // 返回 { cells, plaza }，plaza[r][c] 为 true 表示这一格在开阔区里
-  function generateMaze(cols, rows, rng, R) {
+  // 返回 { cells, plaza }，plaza[r][c] 为 true 表示这一格在开阔区里。
+  // S 是 MAP_STYLES 里的一项：额外拆墙的比例、开阔区的面积上限，open 为 true 时中央那块更大、别处的空地也多放一块
+  function generateMaze(cols, rows, rng, S) {
     const cells = [], plaza = [];
     for (let r = 0; r < rows; r++) {
       const row = [];
@@ -144,7 +153,7 @@
 
     // 开阔区：一个矩形范围内的墙全拆掉。连同镜像一起放，放不下（越界、和已有的重叠、超过面积上限）就不放
     let plazaCells = 0;
-    const maxPlaza = Math.floor(cols * rows * R.plazaMaxRatio);
+    const maxPlaza = Math.floor(cols * rows * S.plazaMaxRatio);
     function addPlaza(r0, c0, h, w) {
       const rects = [], seen = new Set();
       for (let k = 0; k < 4; k++) {
@@ -174,11 +183,14 @@
 
     // 正中央一定有一块：最后的缩圈决战在这里，圈心也就不会落在墙上
     let cw = cols % 2 ? 3 : 2, ch = rows % 2 ? 3 : 2;
-    if (cols >= 13 && rng() < 0.4) cw += 2;
-    if (rows >= 9 && rng() < 0.3) ch += 2;
+    if (S.open) { cw += 2; ch += 2; }
+    else {
+      if (cols >= 13 && rng() < 0.4) cw += 2;
+      if (rows >= 9 && rng() < 0.3) ch += 2;
+    }
     if (!addPlaza((rows - ch) / 2, (cols - cw) / 2, ch, cw)) addPlaza(Math.floor((rows - 2) / 2), Math.floor((cols - 2) / 2), rows % 2 ? 3 : 2, cols % 2 ? 3 : 2);
     // 其他位置再随机放几块
-    const want = 1 + Math.floor(rng() * 2) + (cols >= 13 ? 1 : 0);
+    const want = S.open ? 2 + Math.floor(rng() * 2) : 1 + Math.floor(rng() * 2) + (cols >= 13 ? 1 : 0);
     for (let n = 0, tries = 0; n < want && tries < 24; tries++) {
       const w = rng() < 0.3 ? 3 : 2, h = rng() < 0.3 ? 3 : 2;
       const r0 = Math.floor(rng() * (rows - h + 1)), c0 = Math.floor(rng() * (cols - w + 1));
@@ -207,7 +219,7 @@
     }
     for (const orbit of orbits) {
       const e = orbit[0];
-      if (cells[e.r][e.c][e.dir] && rng() < R.extraOpenRatio) orbit.forEach(open);
+      if (cells[e.r][e.c][e.dir] && rng() < S.extraOpenRatio) orbit.forEach(open);
     }
     return { cells, plaza };
   }
@@ -402,19 +414,22 @@
   // info（可以不给）: {
   //   round: 第几局（从 1 开始）, totalRounds, last: 上一局的 roundResults(),
   //   hp: 每辆坦克几点血（1 到 MAX_HP，不给就是 RULES.tankHp，也就是一发就死）,
-  //   rotateSeed: 整场比赛的种子。给了就按局数轮换出生点，见 assignSeats；不给就每局随机坐
+  //   rotateSeed: 整场比赛的种子。给了就按局数轮换出生点，见 assignSeats；不给就每局随机坐,
+  //   mapStyle: 地图风格，'maze'（默认，原来的迷宫）或 'open'（开阔），见 MAP_STYLES
   // }
   function createRound(players, seed, info) {
     const R = RULES;
     info = info || {};
     const hp = Math.max(1, Math.min(MAX_HP, Math.floor(Number(info.hp)) || R.tankHp));
+    const mapStyle = Object.prototype.hasOwnProperty.call(MAP_STYLES, info.mapStyle) ? info.mapStyle : 'maze';
+    const S = MAP_STYLES[mapStyle];
     const { cols, rows, maxTicks, zoneStart, zoneClose } = mapSizeFor(players.length);
     const rng = mulberry32(seed);
     // 地图和出生点一起定：任意两个出生点之间开局不能有直线视野。这张地图摆不出来就换一张再试，
     // 试到上限还不行（实测几乎碰不到）就用看得见的对数最少的那张
     let cells, plaza, walls, spawns = null;
     for (let i = 0; i < SPAWN_MAP_TRIES && !(spawns && spawns.sees === 0); i++) {
-      const m = generateMaze(cols, rows, rng, R);
+      const m = generateMaze(cols, rows, rng, S);
       const w = buildWallRects(m.cells, R.cellSize, R.wallThickness);
       const s = pickSpawns(players.length, cols, rows, m.cells, m.plaza, w, rng);
       if (!spawns || s.sees < spawns.sees) { cells = m.cells; plaza = m.plaza; walls = w; spawns = s; }
@@ -435,11 +450,14 @@
     const shared = deepFreeze({
       walls: walls.map(w => ({ ...w })),
       maze: { cols, rows, cellSize: R.cellSize, cells: JSON.parse(JSON.stringify(cells)) },
-      rules: { ...R, tankHp: hp, cols, rows, maxTicks, zoneStart, zoneClose, width: cols * R.cellSize, height: rows * R.cellSize },
+      rules: {
+        ...R, tankHp: hp, mapStyle, extraOpenRatio: S.extraOpenRatio, plazaMaxRatio: S.plazaMaxRatio,
+        cols, rows, maxTicks, zoneStart, zoneClose, width: cols * R.cellSize, height: rows * R.cellSize,
+      },
     });
     return {
       seed, tick: 0, maxTicks, cols, rows, cells, plaza, walls, tanks, bullets: [], nextBulletId: 1, events: [],
-      over: false, winnerId: null, shared, spawnSees: spawns.sees,
+      over: false, winnerId: null, shared, spawnSees: spawns.sees, mapStyle,
       info: { round: info.round || 1, totalRounds: info.totalRounds || 1, last: info.last || null },
     };
   }
@@ -709,7 +727,7 @@
   }
 
   global.TankArena = {
-    RULES, MAX_PLAYERS, MAX_HP, mapSizeFor, compileBot, createRound, stepRound, advanceRound, forfeitTank,
+    RULES, MAX_PLAYERS, MAX_HP, MAP_STYLES, mapSizeFor, compileBot, createRound, stepRound, advanceRound, forfeitTank,
     snapshot, packTick, unpackState, buildState, callBot, deepFreeze, toUnit, normAngle,
     zoneRect, insideZone, seededRandom, roundResults, segmentClear, cellDistances,
   };
