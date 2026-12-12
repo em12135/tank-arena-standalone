@@ -79,7 +79,11 @@
   #log { margin: 0; padding-left: 22px; font-size: 13px; color: #444; }
   /* 选手卡片：一个选手一张，按住卡片头（左边的小点或空白处）上下拖可以换位置 */
   .slot { border: 1px solid #d6d5cf; border-radius: 8px; padding: 7px 10px 8px; margin-bottom: 10px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-  .slot.off { opacity: .55; }
+  .slot.off { background: #f4f3ef; border-style: dashed; }
+  .slot.off .slot-head > :not(.sit):not(.role), .slot.off .slot-body { opacity: .5; }
+  .slot.off.combo-open .slot-head > .combo { opacity: 1; }
+  .slot.off .role { color: #a05a00; }
+  .slot.off .sit { color: #2f6f3e; font-weight: 600; }
   .slot-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; cursor: grab; user-select: none; -webkit-user-select: none; }
   .slot-head input, .slot-head button, .slot-head select { cursor: auto; }
   .slot-head button { cursor: pointer; padding: 2px 7px; }
@@ -143,23 +147,22 @@
     <button id="btnSkip" disabled>跳过本局</button>
     <label>速度
       <select id="speed">
-        <option value="0.25">0.25x</option>
         <option value="0.5">0.5x</option>
         <option value="1" selected>1x</option>
+        <option value="1.25">1.25x</option>
+        <option value="1.5">1.5x</option>
         <option value="2">2x</option>
         <option value="4">4x</option>
-        <option value="8">8x</option>
-        <option value="16">16x</option>
       </select>
     </label>
     <label>局数 <input id="rounds" type="number" min="1" max="999" value="10"></label>
-    <label title="混战：勾选的选手一起上场。1 对 1：每局只有两位选手单挑">赛制
+    <label title="混战：没下场的选手一起上场。1 对 1：每局只有两位选手单挑">赛制
       <select id="format">
         <option value="ffa" selected>混战</option>
         <option value="duel">1 对 1</option>
       </select>
     </label>
-    <label id="duelWrap" title="第 1 位 对 第 2 位：「参赛选手」里勾选的选手中排在最前面的两位单挑，拖动卡片或点「置顶」换人。循环赛：勾选的选手两两单挑，每一对各打「局数」那么多局" hidden>对阵
+    <label id="duelWrap" title="第 1 位 对 第 2 位：「参赛选手」里没下场的选手中排在最前面的两位单挑，拖动卡片或点「置顶」换人。循环赛：没下场的选手两两单挑，每一对各打「局数」那么多局" hidden>对阵
       <select id="duelKind">
         <option value="pair" selected>第 1 位 对 第 2 位</option>
         <option value="league">循环赛（两两单挑）</option>
@@ -206,11 +209,11 @@
         <button data-tab="debug" title="看某一辆坦克每一帧看到了什么、做了什么决定、算了多久。也可以直接点战场上的坦克">调试</button>
       </div>
       <div class="pane" data-pane="slots">
-        <div class="hint">勾选的选手参赛（2 到 12 个），人越多地图越大。每个选手一张卡片：按住卡片头上下拖可以换位置，「置顶」直接排到第 1 位，▾ 把代码收起来；赛制选「1 对 1」时默认由勾选的选手里最靠前的两位单挑。名称可以直接打字，也可以从下拉的常见型号里挑（支持模糊搜索，颜色自动带上）。把各模型写的代码贴进去；每个选手的代码在各自的独立线程里运行，单帧超过 1 秒（比如死循环）会被中止，判本局出局。内容自动存在浏览器本地，换电脑或换打开方式用下面的导出、导入。<span id="runMode" class="warn-text" hidden> 当前浏览器起不了独立线程，选手代码改在页面里直接运行，没有超时保护，死循环会卡死页面。</span></div>
+        <div class="hint">没下场的选手参赛（2 到 12 个），人越多地图越大。每个选手一张卡片：按住卡片头上下拖可以换位置，「下场」让这位选手先不参战（名称和代码都留着，再点「上场」就回来），「置顶」直接排到第 1 位，▾ 把代码收起来；赛制选「1 对 1」时默认由没下场的选手里最靠前的两位单挑。名称可以直接打字，也可以从下拉的常见型号里挑（支持模糊搜索，颜色自动带上）。把各模型写的代码贴进去；每个选手的代码在各自的独立线程里运行，单帧超过 1 秒（比如死循环）会被中止，判本局出局。内容自动存在浏览器本地，换电脑或换打开方式用下面的导出、导入。<span id="runMode" class="warn-text" hidden> 当前浏览器起不了独立线程，选手代码改在页面里直接运行，没有超时保护，死循环会卡死页面。</span></div>
         <div id="slots" style="margin-top:8px"></div>
         <div class="slots-foot">
           <button id="btnAdd">+ 添加选手</button>
-          <button id="btnExport" title="把所有选手（名称、颜色、代码）存成一个文件">导出</button>
+          <button id="btnExport" title="把所有选手（名称、颜色、下场没有、代码）存成一个文件">导出</button>
           <button id="btnImport" title="从导出的文件里读回选手">导入</button>
           <input type="file" id="fileImport" accept=".json,application/json" hidden>
           <span class="hint" id="slotCount"></span>
@@ -309,8 +312,19 @@
   function saveSettings() {
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* file:// 下个别浏览器不让存 */ }
   }
-  // 速度：上次选的是什么，这次还是什么；没选过就是 1x
-  if (Array.from($('speed').options).some(o => o.value === String(settings.speed))) $('speed').value = String(settings.speed);
+  // 速度：上次选的是什么，这次还是什么；没选过就是 1x。
+  // 记着的档位现在没有了（以前有 0.25x、8x、16x），就换成现有档位里最接近的一档（0.25x → 0.5x，8x、16x → 4x）
+  {
+    const saved = Number(settings.speed);
+    if (settings.speed != null && settings.speed !== '' && Number.isFinite(saved) && saved > 0) {
+      let best = null;
+      for (const o of $('speed').options) {
+        if (!best || Math.abs(Math.log(Number(o.value) / saved)) < Math.abs(Math.log(Number(best.value) / saved))) best = o;
+      }
+      $('speed').value = best.value;
+      if (String(settings.speed) !== best.value) { settings.speed = best.value; saveSettings(); }
+    }
+  }
   $('speed').onchange = () => { settings.speed = $('speed').value; saveSettings(); };
   // 赛制：混战，或者 1 对 1；1 对 1 里再选谁对谁。上次选的下次沿用，没选过就是混战
   if (settings.format === 'duel') $('format').value = 'duel';
@@ -319,7 +333,7 @@
   // 血量：一发就死（1 点血），或者每辆坦克 2 到 5 点血。上次选的下次沿用，没选过就是一发就死
   if (Array.from($('hp').options).some(o => o.value === String(settings.hp))) $('hp').value = String(settings.hp);
   const hpNow = () => Math.max(1, Math.min(MAX_HP, Math.floor(Number($('hp').value)) || 1));
-  // 'ffa' 混战；'pair' 勾选的选手里排在最前面的两位单挑；'league' 勾选的选手两两单挑
+  // 'ffa' 混战；'pair' 没下场的选手里排在最前面的两位单挑；'league' 没下场的选手两两单挑
   const formatNow = () => ($('format').value !== 'duel' ? 'ffa' : $('duelKind').value === 'league' ? 'league' : 'pair');
 
   // ---------- 标签页 ----------
@@ -409,11 +423,11 @@
         '<div class="slot-head">' +
           '<span class="grip" title="按住上下拖动，调整这位选手排第几"></span>' +
           '<span class="pos" title="排第几位"></span>' +
-          '<input type="checkbox" class="en" title="勾选才参赛">' +
           '<span class="combo"><input type="text" class="nm" maxlength="' + NAME_MAX + '" autocomplete="off" spellcheck="false" placeholder="名称，可搜型号" title="直接打字，或从下拉的型号里挑">' +
             '<div class="combo-list" hidden></div></span>' +
           '<input type="color" class="cl">' +
           '<span class="role"></span>' +
+          '<button class="sit"></button>' +
           '<button class="top" title="把这位选手排到第 1 位">置顶</button>' +
           '<button class="fold"></button>' +
           '<button class="del" title="删除这个选手">删除</button>' +
@@ -425,13 +439,12 @@
           '<div class="err"></div>' +
         '</div>';
       const q = sel => el.querySelector(sel);
-      q('.en').checked = s.enabled;
       q('.nm').value = s.name;
       q('.cl').value = s.color;
       q('.code').value = s.code;
       q('.err').textContent = slotErr.get(s) || '';
       applyFold(s, el);
-      q('.en').onchange = e => { s.enabled = e.target.checked; el.classList.toggle('off', !s.enabled); saveSlots(); refreshCards(); refreshPreview(); };
+      q('.sit').onclick = () => { s.enabled = !s.enabled; saveSlots(); refreshCards(); refreshPreview(); };
       q('.nm').oninput = e => { s.name = e.target.value; saveSlots(); updateSlotCount(); refreshPreview(); };
       attachCombo(q('.nm'), q('.combo-list'), el, m => {
         s.name = m.name; s.color = m.color;
@@ -460,19 +473,23 @@
     refreshCards();
   }
 
-  // 卡片上跟位置有关的东西：排第几、「1 对 1」时谁出战、置顶按钮能不能点
+  // 卡片上跟位置和上场下场有关的东西：排第几、下场没有、「1 对 1」时谁出战、置顶按钮能不能点
   function refreshCards() {
     const f = formatNow();
-    let rank = 0;   // 在勾选的选手里排第几
+    let rank = 0;   // 在上场的选手里排第几
     slots.forEach((s, i) => {
       const el = slotEls[i];
       if (!el) return;
       const n = s.enabled ? ++rank : 0;
       const fight = f === 'pair' && n >= 1 && n <= 2;
+      el.classList.toggle('off', !s.enabled);
       el.classList.toggle('fight', fight);
       el.classList.toggle('bench', f === 'pair' && n > 2);
       el.querySelector('.pos').textContent = i + 1;
-      el.querySelector('.role').textContent = f !== 'pair' || !n ? '' : fight ? '出战' : '候场';
+      el.querySelector('.role').textContent = !n ? '已下场' : f !== 'pair' ? '' : fight ? '出战' : '候场';
+      const sit = el.querySelector('.sit');
+      sit.textContent = s.enabled ? '下场' : '上场';
+      sit.title = s.enabled ? '让这位选手先不参战。名称和代码都留着，随时可以再上场' : '让这位选手重新参战';
       el.querySelector('.top').disabled = i === 0;
     });
     $('btnAdd').disabled = slots.length >= MAX_PLAYERS;
@@ -810,7 +827,7 @@
     return slots.map((s, i) => ({ s, i })).filter(x => x.s.enabled);
   }
 
-  // 这一场谁上场。混战和循环赛：勾选的全部；「第 1 位 对 第 2 位」：勾选的选手里排在最前面的两位
+  // 这一场谁上场。混战和循环赛：没下场的全部；「第 1 位 对 第 2 位」：没下场的选手里排在最前面的两位
   function entrants(f) {
     const list = enabledSlots();
     return (f || formatNow()) === 'pair' ? list.slice(0, 2) : list;
@@ -846,7 +863,7 @@
     const first = f === 'league' ? players.slice(0, 2) : players;
     const round = first.length ? createRound(first, seedFor(0), { hp: hpNow(), rotateSeed: seedBox() || 0 }) : null;
     preview = round && { round, snap: snapshot(round) };
-    $('status').textContent = players.length < 2 ? '至少勾选 2 个选手' : '准备就绪，点「开始比赛」';
+    $('status').textContent = players.length < 2 ? '至少要有 2 个选手没下场' : '准备就绪，点「开始比赛」';
   }
 
   function stopMatch() {
@@ -909,7 +926,7 @@
   }
 
   async function startMatch() {
-    if (enabledSlots().length < 2) { $('status').textContent = '至少勾选 2 个选手'; return; }
+    if (enabledSlots().length < 2) { $('status').textContent = '至少要有 2 个选手没下场'; return; }
     stopMatch();
     // 框里的种子已经用过（或者被清空了）就换一个新的；没用过的（刚抽的、自己填的）这一场就用它
     if (!seedFresh || seedBox() === null) { $('seed').value = String(newSeed()); seedFresh = true; }
@@ -1304,7 +1321,7 @@
   function boardData() {
     let winRows, killRows, info;
     if (!match) {
-      // 还没开赛：列出已勾选的选手，数据先空着
+      // 还没开赛：列出没下场的选手，数据先空着
       winRows = killRows = entrants().map(({ s, i }) => ({ name: slotName(s, i), color: s.color, value: '–' }));
       info = '开赛后实时更新';
     } else {
