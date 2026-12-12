@@ -24,6 +24,16 @@
   button:disabled { opacity: .5; cursor: default; }
   #status { margin-left: auto; font-weight: 600; font-size: 15px; white-space: nowrap; padding: 3px 12px; border-radius: 5px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
   #status:empty { display: none; }
+  /* 录制：按钮、存到哪、一行提示 */
+  .recbar { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  #btnRec.armed { background: #fff3e0; border-color: #e0903a; color: #8a4b00; font-weight: 600; }
+  #btnRec.on { background: #b3261e; border-color: #b3261e; color: #fff; font-weight: 600; }
+  .recbar .where { color: #666; font-size: 13px; }
+  #btnRecDir { padding: 2px 8px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  #btnRecDirClear { padding: 2px 6px; color: #777; }
+  #btnRecDirClear[hidden] { display: none; }
+  #recMsg { flex-basis: 100%; font-size: 13px; color: #555; margin-top: -4px; }
+  #recMsg:empty { display: none; }
 
   /* ---- 主体：左边战场，右边侧栏，整页一屏 ---- */
   .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(380px, 30vw, 520px); gap: 12px; }
@@ -114,8 +124,8 @@
     <label>速度
       <select id="speed">
         <option value="0.25">0.25x</option>
-        <option value="0.5" selected>0.5x</option>
-        <option value="1">1x</option>
+        <option value="0.5">0.5x</option>
+        <option value="1" selected>1x</option>
         <option value="2">2x</option>
         <option value="4">4x</option>
         <option value="8">8x</option>
@@ -124,8 +134,15 @@
     </label>
     <label>局数 <input id="rounds" type="number" min="1" max="999" value="10"></label>
     <label>种子 <input id="seed" type="number" value="2026"></label>
+    <span class="recbar">
+      <button id="btnRec" title="开启后，下一次点「开始比赛」时开始录，整场打完自动停止并存成 mp4">录制比赛</button>
+      <span class="where">保存到</span>
+      <button id="btnRecDir" title="选一个文件夹来放录像。不选就存到浏览器的下载文件夹">下载文件夹</button>
+      <button id="btnRecDirClear" title="改回浏览器的下载文件夹" hidden>✕</button>
+    </span>
   </div>
   <div id="status"></div>
+  <div id="recMsg" class="hint"></div>
 </header>
 
 <main class="layout">
@@ -184,18 +201,23 @@
 <script src="engine.js"></script>
 <script src="runner.js"></script>
 <script src="render.js"></script>
+<script src="recorder.js"></script>
 <script src="bots.js"></script>
 <script src="models.js"></script>
 <script>
 (function () {
   'use strict';
   const { RULES, MAX_PLAYERS, mapSizeFor, createRound, advanceRound, forfeitTank, snapshot,
-    createBotPool, BOT_LIMITS, createFx, drawScene, zoneRect, roundResults } = TankArena;
+    createBotPool, BOT_LIMITS, createFx, drawScene, zoneRect, roundResults,
+    recStore, openRecSink, pickRecConfig, createRecorder, drawBroadcast, REC_VIDEO, REC_NO_MP4 } = TankArena;
   const TITLE = document.title;
   const NAME_MAX = 24;
   const EXPORT_FORMAT = 'tank-arena-contestants';
   const MARGIN = 24;
   const STORE_KEY = 'tank-arena-slots-v1';
+  const SETTINGS_KEY = 'tank-arena-settings-v1';  // 页面上的选项（现在只有速度），下次打开沿用
+  const REC_FPS = 30;         // 录像每秒多少帧
+  const REC_TAIL_MS = 3000;   // 整场打完后再录多久，把冠军的横幅录进去
   const LEAD = 40;            // 模拟最多比画面领先多少步，这样画面能提前知道哪一发会决定胜负
   const KEEP = 12;            // 画面位置之前保留多少步快照，画拖尾用
   const SLOW_MAX_SPEED = 4;   // 速度比这个更快时不做决胜慢放
@@ -232,6 +254,19 @@
     if (pw !== bufW || ph !== bufH) { bufW = pw; bufH = ph; cv.width = pw; cv.height = ph; }
     ctx.setTransform(pw / W, 0, 0, ph / H, 0, 0);
   }
+
+  // ---------- 记住的选项 ----------
+  let settings = {};
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY));
+    if (saved && typeof saved === 'object') settings = saved;
+  } catch (e) { /* 存储坏了或者不让读，就用默认值 */ }
+  function saveSettings() {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* file:// 下个别浏览器不让存 */ }
+  }
+  // 速度：上次选的是什么，这次还是什么；没选过就是 1x
+  if (Array.from($('speed').options).some(o => o.value === String(settings.speed))) $('speed').value = String(settings.speed);
+  $('speed').onchange = () => { settings.speed = $('speed').value; saveSettings(); };
 
   // ---------- 标签页 ----------
   function showTab(name) {
@@ -529,6 +564,11 @@
   let lockWanted = false, releaseLock = null;
   const fx = createFx();
   const inBackground = () => performance.now() - lastDraw > BG_AFTER_MS;
+  const logLines = [];   // 战报的文字，新的在前。页面上的战报和录像里的战报都从这里来
+  // 录制。recState：off 没开；armed 已开启，等下一次开赛；recording 正在录；saving 正在存文件
+  let recState = 'off';
+  let rec = null;        // 正在录的这一场：{ r, sink, note, canvas, ctx, clock, lastIdx, tail, tailEnd }
+  let recDir = null;     // 选好的文件夹。没选就是 null，录像存到浏览器的下载文件夹
 
   function enabledSlots() {
     return slots.map((s, i) => ({ s, i })).filter(x => x.s.enabled);
@@ -557,6 +597,7 @@
 
   function stopMatch() {
     startToken++;
+    if (rec) finishRecording('stopped');   // 录到一半重新开始：已经录的存下来
     if (match) match.pool.dispose();
     match = null;
     view = null;
@@ -617,6 +658,10 @@
     if (enabledSlots().length < 2) { $('status').textContent = '至少勾选 2 个选手'; return; }
     stopMatch();
     const token = startToken;
+    // 要录制的话现在就准备。往文件夹里写可能要向浏览器要许可，得趁着这次点击去要，所以放在最前面
+    const recPrep = recState === 'armed' ? prepareRecording() : null;
+    const dropRec = () => { if (recPrep) recPrep.then(x => x.r.cancel(), () => {}); };
+    if (recPrep) recPrep.catch(() => {});
     const players = makePlayers();
     const errBox = p => { const el = slotEls[p.slot]; return el ? el.querySelector('.err') : null; };
     players.forEach(p => { const b = errBox(p); if (b) b.textContent = ''; });
@@ -629,7 +674,7 @@
     let errors;
     try { errors = await pool.init(); }
     finally { $('btnStart').disabled = false; }
-    if (token !== startToken) { pool.dispose(); return; }
+    if (token !== startToken) { pool.dispose(); dropRec(); return; }
     $('runMode').hidden = pool.mode !== 'inline';
     let ok = true;
     errors.forEach((e, n) => {
@@ -640,9 +685,25 @@
     });
     if (!ok) {
       pool.dispose();
+      dropRec();
       $('status').textContent = '有选手的代码加载失败，看「参赛选手」里的红字';
       showTab('slots');
       return;
+    }
+    let recording = null;
+    if (recPrep) {
+      try { recording = await recPrep; }
+      catch (e) {
+        // 说好要录却录不了，就不开打，免得白打一场
+        pool.dispose();
+        if (token !== startToken) return;
+        recState = 'off';
+        recMessage('录制没能开始：' + ((e && e.message) || e) + '。录制已关闭，再点「开始比赛」会不录制直接开打', true);
+        renderRec();
+        $('status').textContent = '录制没能开始，比赛没有开打';
+        return;
+      }
+      if (token !== startToken || recState !== 'armed') { pool.dispose(); recording.r.cancel(); return; }
     }
     match = {
       players, pool,
@@ -654,7 +715,15 @@
     };
     players.forEach(p => { match.wins[p.id] = 0; match.kills[p.id] = 0; match.selfKills[p.id] = 0; });
     $('log').innerHTML = '';
+    logLines.length = 0;
     showTab('log');
+    if (recording) {
+      rec = recording;
+      recState = 'recording';
+      recMessage((rec.note ? rec.note + '，这次存到浏览器的下载文件夹。' : '') +
+        '正在录制，整场打完自动停止并保存。请把这个页面留在前台，最小化或切到别的标签页可能让录像卡顿');
+      renderRec();
+    }
     running = true;
     $('btnPause').disabled = false;
     $('btnSkip').disabled = false;
@@ -734,6 +803,8 @@
     const li = document.createElement('li');
     li.textContent = text;
     const ol = $('log');
+    logLines.unshift(text);
+    if (logLines.length > 200) logLines.length = 200;
     ol.insertBefore(li, ol.firstChild);
     $('logEmpty').hidden = true;
     while (ol.children.length > 200) ol.removeChild(ol.lastChild);
@@ -832,7 +903,7 @@
     match.finished = true;
     running = false;
     match.pool.dispose();
-    stopClock();
+    if (!rec) stopClock();   // 在录的话后台时钟再留一会儿，等结尾那几秒录完再停
     $('btnPause').disabled = true;
     $('btnSkip').disabled = true;
     const top = (score) => {
@@ -920,13 +991,13 @@
     return col;
   }
 
-  let lastBoardSig = '';
-  function renderScores() {
-    let winRows, killRows;
+  // 排行榜上的内容。页面上的排行榜和录像里的排行榜都用它
+  function boardData() {
+    let winRows, killRows, info;
     if (!match) {
       // 还没开赛：列出已勾选的选手，数据先空着
       winRows = killRows = enabledSlots().map(({ s, i }) => ({ name: (s.name || '选手 ' + (i + 1)).trim(), color: s.color, value: '–' }));
-      $('boardInfo').textContent = '开赛后实时更新';
+      info = '开赛后实时更新';
     } else {
       const v = view;
       const cur = frameAt(v, Math.floor(v.dispT)) || v.frames[v.frames.length - 1];
@@ -951,9 +1022,16 @@
       // 胜场榜：胜场多的在前，再比击杀，再比谁自杀少。击杀榜：击杀多的在前，再比自杀少，再比胜场
       winRows = rowsBy(wins, (a, b) => wins[b.id] - wins[a.id] || kills[b.id] - kills[a.id] || selfKills[a.id] - selfKills[b.id], '胜');
       killRows = rowsBy(kills, (a, b) => kills[b.id] - kills[a.id] || selfKills[a.id] - selfKills[b.id] || wins[b.id] - wins[a.id], '');
-      $('boardInfo').textContent = '已赛 ' + Math.min(match.totalRounds, match.roundIndex + (v.ended ? 1 : 0)) + ' / ' + match.totalRounds + ' 局' +
+      info = '已赛 ' + Math.min(match.totalRounds, match.roundIndex + (v.ended ? 1 : 0)) + ' / ' + match.totalRounds + ' 局' +
         (match.draws ? ' · 平局 ' + match.draws : '');
     }
+    return { winRows, killRows, info };
+  }
+
+  let lastBoardSig = '';
+  function renderScores() {
+    const { winRows, killRows, info } = boardData();
+    $('boardInfo').textContent = info;
     // 内容没变就不重画，不然鼠标悬停的提示还没出来元素就被换掉了
     const sig = JSON.stringify([winRows, killRows]);
     if (sig === lastBoardSig) return;
@@ -1019,6 +1097,7 @@
       if (playing) { stepDisplay(view, dt); pump(); if (match && match.pool.poll) match.pool.poll(); }
       // 暂停时特效也停住；比赛打完后让剩下的提示自己淡出
       if (match && view) fx.advance(playing || match.finished ? dt : 0, view.slow ? SLOW_FX : 1, playing && view.slow);
+      if (rec && match && view) recTick(dt, playing);
     }
     if (now - lastHud > 150) { lastHud = now; updateHud(); }
   }
@@ -1030,6 +1109,7 @@
     if (document.title !== t) document.title = t;
     renderScores();
     renderStats();
+    if (rec) renderRec();   // 按钮上的录制时长
   }
 
   function draw() {
@@ -1050,6 +1130,122 @@
     lastDraw = now;
     draw();
     requestAnimationFrame(frame);
+  }
+
+  // ---------- 录制比赛 ----------
+  // 录的不是屏幕，是另外拼的一张固定版式的画面（战场 + 排行榜 + 战报），所以不用弹窗选窗口。
+  // 取帧跟着比赛的时钟走：暂停时不取帧，录像里也就没有暂停的那段；速度选几倍，录下来就是几倍。
+  const p2 = n => String(n).padStart(2, '0');
+  const mmss = ms => { const t = Math.floor(ms / 1000); return p2(Math.floor(t / 60)) + ':' + p2(t % 60); };
+  const whereText = sink => (sink.kind === 'folder' ? '「' + sink.where + '」文件夹' : '浏览器的下载文件夹');
+
+  function recMessage(text, bad) {
+    const box = $('recMsg');
+    box.textContent = text;
+    box.classList.toggle('warn-text', !!bad);
+  }
+
+  function renderRec() {
+    const b = $('btnRec');
+    b.classList.toggle('armed', recState === 'armed');
+    b.classList.toggle('on', recState === 'recording');
+    b.disabled = recState === 'saving';
+    b.textContent = recState === 'armed' ? '录制：已开启' : recState === 'recording' ? '■ 停止录制 ' + mmss(rec ? rec.clock : 0)
+      : recState === 'saving' ? '正在保存…' : '录制比赛';
+    const busy = recState === 'recording' || recState === 'saving';
+    $('btnRecDir').textContent = recDir ? recDir.name : '下载文件夹';
+    $('btnRecDir').disabled = busy;
+    $('btnRecDirClear').hidden = !recDir;
+    $('btnRecDirClear').disabled = busy;
+  }
+
+  async function prepareRecording() {
+    const cfg = await pickRecConfig(REC_FPS);
+    if (!cfg) throw new Error(REC_NO_MP4);
+    const d = new Date();
+    const name = 'tank-arena-' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds()) + '.mp4';
+    const { sink, note } = await openRecSink(recDir, name);
+    let r;
+    try { r = createRecorder(cfg, REC_FPS, sink); }
+    catch (e) { await sink.abort(); throw e; }
+    const canvas = document.createElement('canvas');
+    canvas.width = r.width; canvas.height = r.height;
+    return { r, sink, note, canvas, ctx: canvas.getContext('2d'), clock: 0, lastIdx: -1, tail: false, tailEnd: 0 };
+  }
+
+  // 每次推进比赛后调一次：到了该取下一帧的时候，就画一帧交给编码器
+  function recTick(dt, playing) {
+    const x = rec;
+    if (x.r.error) { failRecording(x.r.error); return; }
+    if (match.finished && !x.tail) { x.tail = true; x.tailEnd = x.clock + REC_TAIL_MS; }
+    if (playing || x.tail) x.clock += dt;
+    const idx = Math.floor(x.clock * REC_FPS / 1000);
+    if (idx > x.lastIdx) {
+      const k = x.canvas.width / REC_VIDEO.width;
+      x.ctx.setTransform(k, 0, 0, k, 0, 0);
+      drawBroadcast(x.ctx, { title: TITLE, status: statusText() || '', scene: sceneOf(view), margin: MARGIN, board: boardData(), log: logLines });
+      if (x.r.addFrame(x.canvas, idx)) x.lastIdx = idx;
+    }
+    if (x.tail && x.clock >= x.tailEnd) finishRecording('done');
+  }
+
+  // 停止录制并存文件。why：done 整场打完；manual 手动停；stopped 比赛被重新开始
+  function finishRecording(why) {
+    const x = rec;
+    if (!x) return;
+    rec = null;
+    recState = 'saving';
+    renderRec();
+    if (match && match.finished) stopClock();
+    x.r.stop().then(info => {
+      if (!info) { recMessage('录制时间太短，没有存文件'); return; }
+      recMessage('录像已保存：' + info.name + '（' + mmss(info.seconds * 1000) + '，' + (info.bytes / 1048576).toFixed(1) + ' MB），在' + whereText(x.sink) +
+        (why === 'done' ? '' : '。只有停下之前的部分'));
+    }, e => {
+      recMessage('录像没存成：' + ((e && e.message) || e), true);
+    }).then(() => { recState = 'off'; renderRec(); });
+  }
+
+  // 录到一半编码器或者写文件出了错：停掉，比赛照常打
+  function failRecording(err) {
+    const x = rec;
+    rec = null;
+    recState = 'off';
+    x.r.cancel();
+    if (match && match.finished) stopClock();
+    recMessage('录制中断，没有存文件：' + ((err && err.message) || err) + '。比赛不受影响', true);
+    renderRec();
+  }
+
+  function toggleRec() {
+    if (recState === 'off') {
+      if (!window.VideoEncoder || !window.VideoFrame) { recMessage(REC_NO_MP4, true); return; }
+      recState = 'armed';
+      recMessage(match && !match.finished ? '录制已开启。正在打的这一场不录，下次点「重新开始」时开录，整场打完自动停止'
+        : '录制已开启，点「开始比赛」时开录，整场打完自动停止');
+    } else if (recState === 'armed') {
+      recState = 'off';
+      recMessage('');
+    } else if (recState === 'recording') {
+      finishRecording('manual');
+    }
+    renderRec();
+  }
+
+  async function chooseRecDir() {
+    if (!window.showDirectoryPicker) {
+      recMessage('这个浏览器不能在页面里选文件夹，录像会存到浏览器的下载文件夹', true);
+      return;
+    }
+    try {
+      recDir = await window.showDirectoryPicker({ id: 'tank-arena-rec', mode: 'readwrite' });
+      recStore.set(recDir);
+      recMessage('录像会存到「' + recDir.name + '」文件夹');
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;   // 在对话框里点了取消
+      recMessage('文件夹没选成（' + ((e && e.message) || e) + '），录像会存到浏览器的下载文件夹', true);
+    }
+    renderRec();
   }
 
   // ---------- 提示词 ----------
@@ -1123,6 +1319,16 @@
   $('btnImportAppend').onclick = () => applyImport(false);
   $('btnImportCancel').onclick = closeImport;
   $('seed').oninput = refreshPreview;
+  $('btnRec').onclick = toggleRec;
+  $('btnRecDir').onclick = chooseRecDir;
+  $('btnRecDirClear').onclick = () => { recDir = null; recStore.clear(); recMessage('录像会存到浏览器的下载文件夹'); renderRec(); };
+  recStore.get().then(h => { if (h && !recDir && recState !== 'recording') { recDir = h; renderRec(); } });
+  // 录到一半或者正在存文件时关页面，录像就没了，先拦一下
+  window.addEventListener('beforeunload', e => {
+    if (!rec && recState !== 'saving') return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
   $('prompt').value = buildPrompt();
   $('btnCopy').onclick = async () => {
     const ta = $('prompt');
@@ -1132,7 +1338,14 @@
     setTimeout(() => { $('btnCopy').textContent = '复制提示词'; }, 1200);
   };
 
+  // 用 start.bat 打开时，和本地服务保持一条连接，让它知道页面开着。
+  // 再次双击 start.bat 时，它就不会再开一个新页面
+  if (/^https?:$/.test(location.protocol) && window.EventSource) {
+    try { new EventSource('/__alive'); } catch (e) { /* 连不上不影响使用 */ }
+  }
+
   renderSlots();
+  renderRec();
   refreshPreview();
   requestAnimationFrame(frame);
 })();
