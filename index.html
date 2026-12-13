@@ -168,7 +168,7 @@
         <option value="league">循环赛（两两单挑）</option>
       </select>
     </label>
-    <label title="每辆坦克几点血，中一发扣 1 点，扣完才被击毁。「一发就死」是原来的玩法。正在打的这一场不受影响，下一次点「开始比赛」时生效；「提示词」里的说明会跟着变">血量
+    <label title="每辆坦克几点血，中一发扣 1 点，扣完才被击毁。「一发就死」是原来的玩法。正在打的这一场不受影响，下一次点「开始比赛」时生效">血量
       <select id="hp">
         <option value="1" selected>一发就死</option>
         <option value="2">2 点血</option>
@@ -241,7 +241,7 @@
         <div class="hint" style="margin-top:6px">耗时是 decide 每帧的平均 / 最慢毫秒数。超时指单帧超过 1 秒被中止的次数，累计 3 次取消本场资格。</div>
       </div>
       <div class="pane pane-prompt" data-pane="prompt" hidden>
-        <div class="hint">发给每个模型的同一份提示词，模型返回的代码贴到「参赛选手」里。</div>
+        <div class="hint">发给每个模型的同一份提示词（不随顶栏的设置变化）。模型回复里最后那个代码块贴到「参赛选手」里。</div>
         <textarea id="prompt" readonly></textarea>
         <div><button id="btnCopy">复制提示词</button></div>
       </div>
@@ -1713,60 +1713,82 @@
   function buildPrompt() {
     const R = RULES;
     const secs = BOT_LIMITS.decideMs / 1000;
-    const hp = hpNow();
-    const open = mapNow() === 'open';
+    const big = mapSizeFor(MAX_PLAYERS);
+    const sub = Math.ceil(R.bulletSpeed / 1.5);   // 引擎里子弹每帧分几小段走
+    // 这份提示词是固定的一份，不跟着顶栏的血量、地图、赛制变：分几次复制给不同模型，拿到的也是同一份。
+    // 各种设置都让选手从 state 里读
     return [
-      '你在参加一个 2D 俯视角迷宫坦克对战，对手是其他 AI 写的坦克。请用 JavaScript 写出你的坦克 AI，只输出代码，不要解释。',
+      '你在参加一场 AI 坦克对战比赛：每个参赛的模型各写一辆坦克的 AI，放进同一个 2D 俯视角的竞技场里对打，用结果比较各个模型的水平。请用 JavaScript 写出你的坦克 AI。',
+      '',
+      '【怎么完成】',
+      '- 请拿出你的真实水平，写一辆和你的能力相称的坦克。动手之前可以先分析规则、设计方案、推演对局，写完自己检查一遍。时间怎么用由你决定；有运行代码的条件的话，也可以按下面的【每帧结算顺序】自己写一个模拟来测试。',
+      '- 成本要控制：从读到这份说明到交出最终代码，总用时不要超过 30 分钟。',
+      '- 最后把完整的代码放在一个代码块里交出来（单个文件，包含 decide 和所有辅助函数）。代码块之外可以写说明，我只取最后一个代码块。',
       '',
       '【接口】',
       '定义 function decide(state)，每帧调用一次（每秒 ' + R.fps + ' 帧），返回 { move, turn, fire }：',
-      '- move：-1 到 1，正数前进、负数后退，实际速度 = move × ' + R.tankSpeed + ' 像素/帧',
+      '- move：-1 到 1，正数前进、负数后退（只能沿车头方向前后走，不能横移），实际速度 = move × ' + R.tankSpeed + ' 像素/帧',
       '- turn：-1 到 1，正数顺时针、负数逆时针，实际角速度 = turn × ' + R.turnSpeed + ' 弧度/帧',
-      '- fire：true 表示尝试开火',
+      '- fire：true 表示尝试开火。条件不满足时只是被忽略，没有惩罚',
+      'decide 抛异常或者返回的不是对象时，这一帧坦克不动也不开火。move、turn 不是有效数字按 0 算，超出范围按 -1 或 1 算。',
       '可以在 decide 外面定义辅助函数和变量。只能用纯 JavaScript，不能用 DOM、网络、import/export、Worker。',
-      '单帧计算要快，尽量控制在 1ms 以内。抛异常或返回非法值时，这一帧坦克原地不动。',
-      '你的代码在独立线程里运行。单帧运行超过 ' + secs + ' 秒（比如死循环）会被强制中止，你的坦克本局直接出局；一场比赛里累计 ' + BOT_LIMITS.maxTimeouts + ' 次会被取消资格。',
+      '',
+      '【运行环境和算力】',
+      '- 你的代码在独立线程里运行，整场比赛只加载一次：decide 外面的变量在各局之间不会重置，而地图每局都换。每局的第一帧 state.tick 为 0。加载代码（顶层语句）不能超过 ' + BOT_LIMITS.initMs / 1000 + ' 秒。',
+      '- 算力预算：平均每帧不超过 2 毫秒，个别帧不超过 50 毫秒（按普通笔记本电脑算）。在这个预算之内可以放心做搜索和模拟。',
+      '- 单帧运行超过 ' + secs + ' 秒（比如死循环）会被强制中止，你的坦克本局直接出局；一场比赛里累计 ' + BOT_LIMITS.maxTimeouts + ' 次会被取消资格。被中止后，下一局会重新加载代码，decide 外面的变量从头开始。',
       '',
       '【坐标】',
-      '原点在左上角，x 向右，y 向下，单位像素。地图由边长 ' + R.cellSize + ' 的格子组成，尺寸随参赛人数变化（2 到 4 人时 9 列 × 6 行，最多 ' + mapSizeFor(MAX_PLAYERS).cols + ' × ' + mapSizeFor(MAX_PLAYERS).rows + '），不要写死，从 state.maze 读取。',
+      '原点在左上角，x 向右，y 向下，单位像素。地图由边长 ' + R.cellSize + ' 的格子组成，尺寸随参赛人数变化（2 到 4 人时 9 列 × 6 行，最多 ' + big.cols + ' × ' + big.rows + '），从 state.maze 读取。',
       'angle 是弧度，0 朝右（+x），Math.PI/2 朝下（+y），朝向向量 = (cos(angle), sin(angle))。',
       '',
       '【state 结构】',
       '{',
-      '  tick, maxTicks,            // 当前帧号；本局帧数上限（9×6 地图为 ' + R.maxTicks + '，地图越大越长）。因为有缩圈，每局都会在这之前结束',
+      '  tick, maxTicks,            // 当前帧号，每局从 0 开始；本局帧数上限（9×6 地图为 ' + R.maxTicks + '，地图越大越长）。因为有缩圈，每局都会在这之前结束',
       '  me: { id, name, x, y, angle, cooldown, bulletsLeft, zoneTicks, hp },',
-      '                             // cooldown 为 0 且 bulletsLeft > 0 时 fire 才会生效；zoneTicks 是本局在安全区外累计待过的帧数；hp 是现在还剩几点血',
-      '  enemies: [{ id, name, x, y, angle, zoneTicks, hp }],   // 仍存活的敌人，可能有 1 到 ' + (MAX_PLAYERS - 1) + ' 个，混战时注意别被围攻',
-      '  bullets: [{ x, y, vx, vy, ownerId, age, ttl }],   // 场上所有子弹，包括自己的；ttl 是剩余帧数',
-      '  walls: [{ x, y, w, h }],   // 所有墙，轴对齐矩形（左上角 + 宽高），墙厚 ' + R.wallThickness,
+      '                             // id 在整场比赛里不变。cooldown 是开火冷却还剩几帧；bulletsLeft = rules.maxBullets 减去自己在场的子弹数',
+      '                             // 看到 cooldown ≤ 1 且 bulletsLeft > 0 时，这一帧开火就会生效（冷却在这一帧里先减 1 再判断，见【每帧结算顺序】）',
+      '                             // zoneTicks 是本局在安全区外累计待过的帧数；hp 是现在还剩几点血',
+      '  enemies: [{ id, name, x, y, angle, zoneTicks, hp }],   // 仍存活的其他坦克，1 到 ' + (MAX_PLAYERS - 1) + ' 个。信息是全图公开的：不管隔不隔墙，所有敌人和子弹都在 state 里',
+      '  bullets: [{ x, y, vx, vy, ownerId, age, ttl }],   // 场上所有子弹，包括自己的；age 是已经飞了几帧，ttl 是还能再飞几帧',
+      '  walls: [{ x, y, w, h }],   // 所有墙，包括地图四周的边界墙。轴对齐矩形（左上角 + 宽高），墙厚 ' + R.wallThickness,
       '  maze: { cols, rows, cellSize, cells },   // cells[r][c] = { top, right, bottom, left }，true 表示该侧有墙',
-      '  rules: { ... },            // 下面这些数值的对象形式（fps、cellSize、wallThickness、tankRadius、tankSpeed、turnSpeed、bulletSpeed、bulletRadius、bulletLife、fireCooldown、maxBullets、ownBulletGrace、tankHp），另含本局的 cols、rows、width、height、zoneStart、zoneClose、zoneGrace、mapStyle',
+      '  rules: { ... },            // 这份说明里各个数值的对象形式（fps、cellSize、wallThickness、tankRadius、tankSpeed、turnSpeed、bulletSpeed、bulletRadius、bulletLife、fireCooldown、maxBullets、ownBulletGrace、tankHp），另含本局的 cols、rows、width、height、maxTicks、zoneStart、zoneClose、zoneGrace、mapStyle',
       '  memory: {},                // 本局内跨帧保留的对象，随便读写，每局开始时重置',
       '  zone: { x, y, w, h },      // 当前的安全区（轴对齐矩形），见下面的缩圈规则',
       '  random,                    // 函数：state.random() 返回 0 到 1 之间的随机数。需要随机时请用它而不是 Math.random()，它跟着比赛种子走，同一个种子可以完整重放一局',
-      '  matchMemory: {},           // 整场比赛跨局保留的对象，随便读写（只改里面的内容，建议只放数字、字符串、数组、普通对象）。可以用来记对手的习惯、哪种打法赢得多，下一局调整。如果某一局你的代码超时被中止，那一局里写进去的内容会丢',
+      '  matchMemory: {},           // 整场比赛跨局保留的对象，随便读写（只改里面的内容，建议只放数字、字符串、数组、普通对象）。每个选手各有一份，互相看不到。如果某一局你的代码超时被中止，那一局里写进去的内容会丢',
       '  round, totalRounds,        // 现在是第几局（从 1 开始）、这场一共几局',
-      '  lastResult                 // 上一局你的结果，第 1 局为 null：{ winnerId, survived, killerId, kills }',
-      '                             // winnerId 平局时为 null；killerId 是击毁你的坦克 id（等于你自己的 id 表示被自己的子弹打死，没被子弹打死为 null）；kills 是你上一局的击杀数',
+      '  lastResult                 // 你上一次上场那一局的结果，本场第一次上场时为 null：{ winnerId, survived, killerId, kills }',
+      '                             // winnerId 平局时为 null；killerId 是击毁你的坦克 id（等于你自己的 id 表示被自己的子弹打死，没被子弹打死为 null）；kills 是你那一局的击杀数',
+      '                             // 1 对 1 循环赛里刚换对手时，它是你对上一个对手最后一局的结果，里面的 id 可能是不在场的选手',
       '}',
-      'walls、maze、rules 是只读的冻结对象。规则里的数值以后可能调整，代码里请从 state.rules 读取，不要把下面的数字写死。',
+      'walls、maze、rules 是只读的冻结对象，一局之内不变，每局开始时换新的。me、enemies、bullets 每帧都是新对象。',
+      '血量、地图风格、赛制、参赛人数、局数都由主办方设置，同一份代码可能被拿去打不同设置的比赛，规则里的数值以后也可能调整。这些都能从 state 读到（rules.tankHp、rules.mapStyle、enemies 的数量、totalRounds 等），请从 state 读取，不要把这份说明里的数字写死。',
+      '',
+      '【每帧结算顺序】',
+      '每一帧按下面的顺序结算，用到的数值都在 state.rules 里：',
+      '1. 所有存活的坦克拿到同一帧的 state，各自调用 decide，没有先后手。',
+      '2. 每辆坦克依次执行自己的动作。先把 cooldown 减 1（已经是 0 就不减）。再转向：angle += turn × turnSpeed。再沿转向后的 angle 移动 move × tankSpeed：整步走过去会碰到墙时，改试只走 x 方向的分量，还不行再试只走 y 方向的分量，都不行就不动。最后，如果 fire 为真、cooldown 此时为 0、自己在场的子弹少于 maxBullets，就从移动后的坦克中心、沿转向后的 angle 发射一颗子弹，cooldown 变成 fireCooldown。',
+      '3. 重叠的坦克互相推开：两辆各退重叠量的一半，退的方向被墙挡住的那一辆不动。',
+      '4. 所有子弹（包括这一帧刚发射的）各前进一步：age 加 1，age 超过 bulletLife 的消失；其余的把这一帧的位移平均分成 ' + sub + ' 小段来走，每小段先处理撞墙（撞横墙 vy 取反，撞竖墙 vx 取反，正撞墙角则 vx、vy 都取反），再判断命中：子弹中心到某辆存活坦克中心的距离小于 tankRadius + bulletRadius 就是命中，子弹消失。自己的子弹在 age 不超过 ownBulletGrace 时不会命中自己。',
+      '5. tick 加 1，结算缩圈，判断这一局是否结束。',
+      '所以子弹在发射的当帧就会前进一步，下一帧你在 state.bullets 里看到它时 age 是 1；开火用的是这一帧转向、移动之后的角度和位置。',
       '',
       '【规则】',
-      '- 坦克按半径 ' + R.tankRadius + ' 的圆做碰撞，撞墙会沿墙滑动，坦克之间会互相推开',
-      '- 子弹从坦克中心射出，半径 ' + R.bulletRadius + '，速度 ' + R.bulletSpeed + ' 像素/帧，碰墙反弹（撞横墙 vy 取反，撞竖墙 vx 取反，正撞墙角则原路弹回），存活 ' + R.bulletLife + ' 帧',
+      '- 坦克按半径 ' + R.tankRadius + ' 的圆做碰撞，墙挡路，坦克之间会互相推开',
+      '- 子弹半径 ' + R.bulletRadius + '，速度 ' + R.bulletSpeed + ' 像素/帧，碰墙反弹不减速，存活 ' + R.bulletLife + ' 帧。子弹之间互不影响，打中坦克后消失',
       '- 开火冷却 ' + R.fireCooldown + ' 帧，每辆坦克场上最多同时存在 ' + R.maxBullets + ' 颗自己的子弹',
-      hp > 1
-        ? '- 血量：每辆坦克开局有 rules.tankHp 点血（本场是 ' + hp + '）。任何子弹碰到坦克都会扣它 1 点血，然后这颗子弹消失，包括自己的子弹（发射后前 ' + R.ownBulletGrace + ' 帧对自己无效）；扣到 0 坦克被摧毁，击杀记在打出最后一发的坦克头上。me.hp 和 enemies[].hp 是当前血量。血量由主办方设置，也可能是 1（一发就死），请按 rules.tankHp 来写'
-        : '- 任何子弹碰到坦克都会摧毁它，包括自己的子弹（发射后前 ' + R.ownBulletGrace + ' 帧对自己无效）。血量由主办方设置：rules.tankHp 是每辆坦克开局的血量（本场是 1，也就是一发就死），me.hp 和 enemies[].hp 是当前血量；大于 1 时，中一发扣 1 点血并且这颗子弹消失，扣到 0 才被摧毁。请按 rules.tankHp 来写，不要假定一定是 1',
-      '- 地图每局随机生成，但上下、左右都镜像对称，出生点也按对称摆放（参赛人数是奇数时会空出一个对称位）。开局时任意两辆坦克之间都没有直线视野。初始朝向每辆坦克各自随机，开局先看 me.angle，不要假定朝哪边。一场比赛里各选手轮流坐不同的出生点',
-      '- 地图不全是一格宽的走廊：正中央一定有一块没有墙的开阔区，其他位置也可能有。开阔区里没有掩体，要靠走位躲子弹，也适合打反弹',
-      '- 地图风格由主办方设置，rules.mapStyle 是 \'maze\' 或 \'open\'（本场是 \'' + (open ? 'open' : 'maze') + '\'）。maze 是迷宫：走廊多，墙是主要的掩体；open 是开阔：墙只剩下迷宫的一半左右，中央的开阔区更大、别处的空地也更多，直线视野远，混战时更容易被第三辆坦克打到。两种风格的接口和其他规则完全一样，墙和格子照常从 state.walls、state.maze 读取，不要假定一定有走廊可躲',
-      '- 缩圈：第 rules.zoneStart 帧（本局帧数上限的 ' + Math.round(R.zoneStartRatio * 100) + '%）之前安全区是整张地图；之后安全区朝地图正中心匀速收缩，到第 rules.zoneClose 帧缩成一个点。坦克中心在 state.zone 之外的每一帧，zoneTicks 加 1（累计，回到圈内不清零）；累计到 rules.zoneGrace（' + R.zoneGrace + '）帧，坦克被淘汰，不算任何人的击杀。缩圈比坦克慢得多，但迷宫里要绕路，别等到最后才往中间走',
+      '- 血量：每辆坦克开局有 rules.tankHp 点血，由主办方设置，1 到 ' + Math.max(...Array.from($('hp').options, o => Number(o.value) || 1)) + '，1 就是一发就死。任何子弹命中坦克都扣它 1 点血，包括自己的子弹（发射后前 ' + R.ownBulletGrace + ' 帧不会命中自己）；扣到 0 坦克被摧毁，击杀记给打出最后一发的坦克。中弹后没有无敌时间。me.hp 和 enemies[].hp 是当前血量',
+      '- 地图每局随机生成，上下、左右都镜像对称，出生点也按对称摆放（参赛人数是奇数时会空出一个对称位）。开局时任意两辆坦克之间都隔着墙，子弹不能直接打到。初始朝向每辆坦克各自随机。一场比赛里各选手轮流坐不同的出生点',
+      '- 地图里有没有墙的开阔区：正中央一定有一块，其他位置也可能有',
+      '- 地图风格 rules.mapStyle 由主办方设置：\'maze\' 是迷宫，走廊多；\'open\' 是开阔，墙大约只有迷宫的一半，开阔区更大、更多。两种风格的接口和其他规则完全一样',
+      '- 缩圈：第 rules.zoneStart 帧（本局帧数上限的 ' + Math.round(R.zoneStartRatio * 100) + '%）之前安全区是整张地图；之后安全区朝地图正中心匀速收缩，到第 rules.zoneClose 帧（= maxTicks − zoneGrace）缩成一个点，此后没有任何位置算在圈内。坦克中心在 state.zone 之外的每一帧，zoneTicks 加 1（累计，回到圈内不清零）；累计到 rules.zoneGrace（' + R.zoneGrace + '）帧，坦克被淘汰，不算任何人的击杀，也不看血量',
       '- 最后存活的坦克获胜。只有最后几辆坦克在同一帧一起出局才算平局',
-      '- 赛制可能是多人混战，也可能是 1 对 1 单挑（这时 enemies 里只有 1 个对手）。1 对 1 循环赛里你会轮流对上不同的对手，round、totalRounds 按当前这个对手算，matchMemory 在换对手后仍然保留，可以用 enemies[0].name 分开记',
+      '- 赛制由主办方设置：多人混战（2 到 ' + MAX_PLAYERS + ' 辆同场），或者 1 对 1 单挑（enemies 里只有 1 个对手）。1 对 1 循环赛里你会轮流对上不同的对手，和每个对手连打若干局；round、totalRounds 按当前这个对手算，matchMemory 和 decide 外面的变量在换对手后仍然保留，对手可以用 enemies[0].id 或 name 区分',
       '- 多局累计两个排名：胜场榜（赢下的局数）和击杀榜（击毁其他坦克的次数，被自己的子弹打死不算）',
       '',
-      '目标：赢下尽可能多的局，同时尽量多击毁对手。可以考虑寻路、瞄准、利用反弹、躲避子弹、避免被自己的子弹打死、缩圈后及时进圈并占住中央，以及用 matchMemory 跨局调整打法。',
+      '目标：赢下尽可能多的局，同时尽量多击毁对手。',
     ].join('\n');
   }
 
@@ -1795,18 +1817,16 @@
     refreshCards();
     refreshPreview();
   };
-  // 换地图风格：记下来，地图预览和提示词跟着变。正在打的这一场不受影响
+  // 换地图风格：记下来，地图预览跟着变。正在打的这一场不受影响。提示词是固定的一份，不跟着变
   $('mapStyle').onchange = () => {
     settings.map = mapNow();
     saveSettings();
-    $('prompt').value = buildPrompt();
     refreshPreview();
   };
-  // 换血量：记下来，地图预览和提示词跟着变。正在打的这一场不受影响
+  // 换血量：记下来，地图预览跟着变。正在打的这一场不受影响。提示词是固定的一份，不跟着变
   $('hp').onchange = () => {
     settings.hp = $('hp').value;
     saveSettings();
-    $('prompt').value = buildPrompt();
     refreshPreview();
   };
   $('rounds').oninput = updateSlotCount;   // 循环赛的总局数跟着局数变
