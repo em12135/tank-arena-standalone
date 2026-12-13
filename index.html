@@ -99,7 +99,14 @@
   .slot.bench .role { color: #999; font-weight: 400; }
   .slot .fold { padding: 2px 5px; color: #666; }
   .slot-body { margin-top: 6px; }
-  .slot-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+  .slot-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; margin-bottom: 5px; }
+  /* 一个选手能存 9 份代码：编号 1 到 9，亮着的那个就是代码框里显示、也是参赛用的那一份 */
+  .slot .cur { flex: none; font-size: 12px; color: #666; white-space: nowrap; }
+  .vers { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; }
+  .vers-label { font-size: 12px; color: #666; margin-right: 2px; white-space: nowrap; }
+  .slot .ver { flex: none; width: 22px; height: 22px; padding: 0; line-height: 20px; font-size: 12px; text-align: center; border-radius: 4px; border: 1px dashed #ccc; background: #fff; color: #aaa; }
+  .slot .ver.has { border: 1px solid #999; background: #f7f7f5; color: #222; font-weight: 600; }
+  .slot .ver.on { border: 1px solid #2f6f3e; background: #2f6f3e; color: #fff; font-weight: 700; }
   .slot.folded .slot-body, #slots.sorting .slot-body { display: none; }
   #slots.sorting, #slots.sorting .slot-head { cursor: grabbing; user-select: none; -webkit-user-select: none; }
   #slots.sorting .slot { margin-bottom: 6px; }
@@ -215,11 +222,11 @@
         <button data-tab="debug" title="看某一辆坦克每一帧看到了什么、做了什么决定、算了多久。也可以直接点战场上的坦克">调试</button>
       </div>
       <div class="pane" data-pane="slots">
-        <div class="hint">没下场的选手参赛（2 到 12 个），人越多地图越大。每个选手一张卡片：按住卡片头上下拖可以换位置，「下场」让这位选手先不参战（名称和代码都留着，再点「上场」就回来），「置顶」直接排到第 1 位，▾ 把代码收起来；赛制选「1 对 1」时默认由没下场的选手里最靠前的两位单挑。名称可以直接打字，也可以从下拉的常见型号里挑（支持模糊搜索，颜色自动带上）。把各模型写的代码贴进去；每个选手的代码在各自的独立线程里运行，单帧超过 1 秒（比如死循环）会被中止，判本局出局。内容自动存在浏览器本地，换电脑或换打开方式用下面的导出、导入。<span id="runMode" class="warn-text" hidden> 当前浏览器起不了独立线程，选手代码改在页面里直接运行，没有超时保护，死循环会卡死页面。</span></div>
+        <div class="hint">没下场的选手参赛（2 到 12 个），人越多地图越大。每个选手一张卡片：按住卡片头上下拖可以换位置，「下场」让这位选手先不参战（名称和代码都留着，再点「上场」就回来），「置顶」直接排到第 1 位，▾ 把代码收起来；代码框上面的 1 到 9 是这位选手的九份代码，各存各的，点哪个编号代码框就换成哪一份，参赛用的就是亮着的那一份；赛制选「1 对 1」时默认由没下场的选手里最靠前的两位单挑。名称可以直接打字，也可以从下拉的常见型号里挑（支持模糊搜索，颜色自动带上）。把各模型写的代码贴进去；每个选手的代码在各自的独立线程里运行，单帧超过 1 秒（比如死循环）会被中止，判本局出局。内容自动存在浏览器本地，换电脑或换打开方式用下面的导出、导入。<span id="runMode" class="warn-text" hidden> 当前浏览器起不了独立线程，选手代码改在页面里直接运行，没有超时保护，死循环会卡死页面。</span></div>
         <div id="slots" style="margin-top:8px"></div>
         <div class="slots-foot">
           <button id="btnAdd">+ 添加选手</button>
-          <button id="btnExport" title="把所有选手（名称、颜色、下场没有、代码）存成一个文件">导出</button>
+          <button id="btnExport" title="把所有选手（名称、颜色、下场没有、编号 1 到 9 的每一份代码和正在用哪一份）存成一个文件">导出</button>
           <button id="btnImport" title="从导出的文件里读回选手">导入</button>
           <input type="file" id="fileImport" accept=".json,application/json" hidden>
           <span class="hint" id="slotCount"></span>
@@ -266,6 +273,8 @@
     createDebug, DEBUG_KEEP } = TankArena;
   const TITLE = document.title;
   const NAME_MAX = 24;
+  const CODE_SLOTS = 9;       // 每个选手能存几份代码，编号 1 到 9
+  const CODE_MAX = 2000000;   // 导入时一份代码最长多少字
   const EXPORT_FORMAT = 'tank-arena-contestants';
   const MARGIN = 24;
   const STORE_KEY = 'tank-arena-slots-v1';
@@ -286,7 +295,7 @@
   const DEFAULT_SLOTS = [
     { name: '追踪者', color: PALETTE[0], enabled: true, code: SAMPLE_BOTS.hunter },
     { name: '游荡者', color: PALETTE[1], enabled: true, code: SAMPLE_BOTS.wanderer },
-  ];
+  ];   // 用之前都过一遍 withCodes，补上九份代码
 
   const $ = id => document.getElementById(id);
   const cv = $('cv'), ctx = cv.getContext('2d'), arena = $('arena');
@@ -360,23 +369,47 @@
   function loadSlots() {
     try {
       const saved = JSON.parse(localStorage.getItem(STORE_KEY));
-      if (Array.isArray(saved) && saved.length) return saved.map(upgradeSample);
+      if (Array.isArray(saved) && saved.length) return saved.map(s => upgradeSample(withCodes(s)));
     } catch (e) { /* 存储坏了就用默认 */ }
-    return DEFAULT_SLOTS.map(s => ({ ...s }));
+    return DEFAULT_SLOTS.map(s => withCodes({ ...s }));
   }
 
-  // 存着的如果是以前版本的示例代码（一个字没改过），换成现在的版本。新版示例认识缩圈
+  // 每个选手有 CODE_SLOTS 份互相独立的代码：codes[0] 是编号 1，codes[8] 是编号 9，没用过的编号是空字符串。
+  // cur 是现在选中的那一份在 codes 里的位置，代码框里显示的、参赛用的都是它；code 始终等于 codes[cur]。
+  // 以前存的、以前导出的选手只有 code 一份，它就成了编号 1。code 和 codes[cur] 对不上时以 code 为准（旧版页面只会改 code）
+  function withCodes(s) {
+    if (!s || typeof s !== 'object') return s;
+    const from = Array.isArray(s.codes) ? s.codes : [];
+    const codes = [];
+    for (let k = 0; k < CODE_SLOTS; k++) codes.push(typeof from[k] === 'string' ? from[k] : '');
+    let cur = Math.floor(Number(s.cur));
+    if (!(cur >= 0 && cur < CODE_SLOTS)) cur = 0;
+    if (typeof s.code === 'string') codes[cur] = s.code;
+    s.codes = codes;
+    s.cur = cur;
+    s.code = codes[cur];
+    return s;
+  }
+
+  // 存着的如果是以前版本的示例代码（一个字没改过），换成现在的版本。新版示例认识缩圈。九份代码每一份都看
   function upgradeSample(s) {
-    if (!s || typeof s.code !== 'string' || !window.SAMPLE_BOTS_OLD) return s;
-    let h = 5381;
-    for (let i = 0; i < s.code.length; i++) h = (Math.imul(h, 33) ^ s.code.charCodeAt(i)) >>> 0;
-    const key = SAMPLE_BOTS_OLD[h.toString(36) + ':' + s.code.length];
-    return key && SAMPLE_BOTS[key] ? { ...s, code: SAMPLE_BOTS[key] } : s;
+    if (!s || !Array.isArray(s.codes) || !window.SAMPLE_BOTS_OLD) return s;
+    s.codes = s.codes.map(code => {
+      let h = 5381;
+      for (let i = 0; i < code.length; i++) h = (Math.imul(h, 33) ^ code.charCodeAt(i)) >>> 0;
+      const key = SAMPLE_BOTS_OLD[h.toString(36) + ':' + code.length];
+      return key && SAMPLE_BOTS[key] ? SAMPLE_BOTS[key] : code;
+    });
+    s.code = s.codes[s.cur];
+    return s;
   }
 
   function isUntouched(code) {
     return !code.trim() || Object.values(SAMPLE_BOTS).includes(code);
   }
+  // 这位选手的九份代码里有没有自己贴的、改过的（删除、替换前要不要先问一句就看它）
+  const hasOwnCode = s => s.codes.some(c => !isUntouched(c));
+  const usedCodes = s => s.codes.filter(c => c.trim()).length;
 
   function addSlot() {
     if (slots.length >= MAX_PLAYERS) return;
@@ -384,7 +417,7 @@
     const color = PALETTE.find(c => !used.has(c)) || PALETTE[slots.length % PALETTE.length];
     let n = slots.length + 1;
     while (slots.some(s => s.name === '选手 ' + n)) n++;
-    slots.push({ name: '选手 ' + n, color, enabled: true, code: SAMPLE_BOTS.empty });
+    slots.push(withCodes({ name: '选手 ' + n, color, enabled: true, code: SAMPLE_BOTS.empty }));
     saveSlots();
     renderSlots();
     refreshPreview();
@@ -395,14 +428,26 @@
 
   function removeSlot(i) {
     const s = slots[i];
-    if (!isUntouched(s.code) && !confirm('删除「' + s.name + '」？贴进去的代码也会一起删掉。')) return;
+    if (hasOwnCode(s) && !confirm('删除「' + s.name + '」？' +
+      (usedCodes(s) > 1 ? '它存着的 ' + usedCodes(s) + ' 份代码（各个编号的）会一起删掉。' : '贴进去的代码也会一起删掉。'))) return;
     slots.splice(i, 1);
     saveSlots();
     renderSlots();
     refreshPreview();
   }
+  let saveFull = false;   // 上一次存的时候浏览器说放不下了
   function saveSlots() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(slots)); } catch (e) { /* file:// 下个别浏览器不让存 */ }
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(slots));
+      if (saveFull) { saveFull = false; ioMessage(''); }
+    } catch (e) {
+      // file:// 下个别浏览器不让存，那种情况不出声。放不下了要说一声：一个选手九份代码，存的东西比以前多
+      const full = e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22 || e.code === 1014);
+      if (full && !saveFull) {
+        saveFull = true;
+        ioMessage('浏览器给这个页面的存储空间满了，刚才的改动没存上，关掉页面就没了。先点「导出」存成文件，再清掉一些用不着的代码', true);
+      }
+    }
   }
 
   function setErr(s, text) {
@@ -418,6 +463,41 @@
     const b = el.querySelector('.fold');
     b.textContent = s.folded ? '▸' : '▾';
     b.title = s.folded ? '展开代码' : '收起代码';
+  }
+
+  // 改的永远是现在选中的那个编号，别的编号不动
+  function setCode(s, text) {
+    s.code = text;
+    s.codes[s.cur] = text;
+  }
+
+  // 卡片上跟代码编号有关的东西：哪个编号亮着、哪些编号里有代码、卡片头上那行小字、空编号时代码框里的提示
+  function applyCur(s, el) {
+    el.querySelectorAll('.ver').forEach(b => {
+      const k = Number(b.dataset.k), on = k === s.cur, has = !!s.codes[k].trim();
+      b.classList.toggle('on', on);
+      b.classList.toggle('has', has);
+      b.title = on ? '代码框里现在是编号 ' + (k + 1) + ' 的代码' + (has ? '' : '（还是空的）') + '，参赛用的也是它'
+        : '切到编号 ' + (k + 1) + (has ? '（里面有代码）' : '（空的）') + '。现在这一份原样留在编号 ' + (s.cur + 1) + ' 里';
+    });
+    const cur = el.querySelector('.cur');
+    cur.textContent = '代码' + (s.cur + 1);
+    cur.title = '参赛用的是编号 ' + (s.cur + 1) + ' 的代码（这位选手存了 ' + usedCodes(s) + ' 份）。展开卡片，在代码框上面换编号';
+    el.querySelector('.code').placeholder = '编号 ' + (s.cur + 1) + ' 还是空的，把代码贴到这里。别的编号里的代码不受影响';
+  }
+
+  // 切到第 k 份代码（k 从 0 数）：代码框换成那一份，之前那一份留在原来的编号里。正在打的这一场不受影响，下一次点开始才用新选的
+  function pickCode(s, k) {
+    const el = slotEls[slots.indexOf(s)];
+    if (!el || !(k >= 0 && k < CODE_SLOTS) || k === s.cur) return;
+    s.cur = k;
+    s.code = s.codes[k];
+    const box = el.querySelector('.code');
+    box.value = s.code;
+    box.scrollTop = 0;
+    setErr(s, '');
+    saveSlots();
+    applyCur(s, el);
   }
 
   function renderSlots() {
@@ -436,6 +516,7 @@
             '<div class="combo-list" hidden></div></span>' +
           '<input type="color" class="cl">' +
           '<span class="role"></span>' +
+          '<span class="cur"></span>' +
           '<button class="sit"></button>' +
           '<button class="top" title="把这位选手排到第 1 位">置顶</button>' +
           '<button class="fold"></button>' +
@@ -443,7 +524,10 @@
         '</div>' +
         '<div class="slot-body">' +
           '<div class="slot-tools"><select class="preset"><option value="">载入示例…</option>' +
-            '<option value="hunter">追踪者</option><option value="wanderer">游荡者</option><option value="empty">空模板</option></select></div>' +
+            '<option value="hunter">追踪者</option><option value="wanderer">游荡者</option><option value="empty">空模板</option></select>' +
+            '<span class="vers"><span class="vers-label">代码编号</span>' +
+              Array.from({ length: CODE_SLOTS }, (_, k) => '<button type="button" class="ver" data-k="' + k + '">' + (k + 1) + '</button>').join('') +
+            '</span></div>' +
           '<textarea class="code" spellcheck="false"></textarea>' +
           '<div class="err"></div>' +
         '</div>';
@@ -453,6 +537,8 @@
       q('.code').value = s.code;
       q('.err').textContent = slotErr.get(s) || '';
       applyFold(s, el);
+      applyCur(s, el);
+      el.querySelectorAll('.ver').forEach(b => { b.onclick = () => pickCode(s, Number(b.dataset.k)); });
       q('.sit').onclick = () => { s.enabled = !s.enabled; saveSlots(); refreshCards(); refreshPreview(); };
       q('.nm').oninput = e => { s.name = e.target.value; saveSlots(); updateSlotCount(); refreshPreview(); };
       attachCombo(q('.nm'), q('.combo-list'), el, m => {
@@ -461,16 +547,17 @@
         saveSlots(); updateSlotCount(); refreshPreview();
       });
       q('.cl').oninput = e => { s.color = e.target.value; saveSlots(); refreshPreview(); };
-      q('.code').oninput = e => { s.code = e.target.value; setErr(s, ''); saveSlots(); };
+      q('.code').oninput = e => { setCode(s, e.target.value); setErr(s, ''); saveSlots(); applyCur(s, el); };
       q('.preset').onchange = e => {
         const key = e.target.value;
         e.target.value = '';
         if (!key) return;
-        if (!isUntouched(s.code) && !confirm('覆盖这个槽位当前的代码？')) return;
-        s.code = SAMPLE_BOTS[key];
+        if (!isUntouched(s.code) && !confirm('覆盖编号 ' + (s.cur + 1) + ' 现在的代码？别的编号不受影响。')) return;
+        setCode(s, SAMPLE_BOTS[key]);
         q('.code').value = s.code;
         setErr(s, '');
         saveSlots();
+        applyCur(s, el);
       };
       q('.top').onclick = () => pinTop(slots.indexOf(s));
       q('.fold').onclick = () => { s.folded = !s.folded; applyFold(s, el); saveSlots(); };
@@ -693,12 +780,14 @@
   // ---------- 导出 / 导入 ----------
   function exportData() {
     return {
-      format: EXPORT_FORMAT, version: 1, exportedAt: new Date().toISOString(),
-      contestants: slots.map(s => ({ name: s.name, color: s.color, enabled: !!s.enabled, code: s.code })),
+      format: EXPORT_FORMAT, version: 2, exportedAt: new Date().toISOString(),
+      // code 是正在用的那一份（只认 code 的旧版页面也读得了）；codes 是编号 1 到 9 的九份；current 是正在用的编号（1 到 9）
+      contestants: slots.map(s => ({ name: s.name, color: s.color, enabled: !!s.enabled, code: s.code, current: s.cur + 1, codes: s.codes.slice() })),
     };
   }
 
-  // 把文件内容读成选手列表，读不出来就抛错。也认直接存着选手数组的文件
+  // 把文件内容读成选手列表，读不出来就抛错。也认直接存着选手数组的文件。
+  // 以前导出的文件每个选手只有 code 一份，读进来就是编号 1；现在导出的带 codes（九份）和 current（正在用的编号）
   function parseContestants(text) {
     let data;
     try { data = JSON.parse(text); } catch (e) { throw new Error('这不是导出的选手文件（不是合法的 JSON）'); }
@@ -706,13 +795,19 @@
     if (!arr) throw new Error('文件里没有找到选手列表');
     const list = [];
     for (const x of arr) {
-      if (!x || typeof x !== 'object' || typeof x.code !== 'string' || x.code.length > 2000000) continue;
-      list.push({
+      if (!x || typeof x !== 'object') continue;
+      const many = Array.isArray(x.codes) && x.codes.some(c => typeof c === 'string');
+      if (typeof x.code !== 'string' && !many) continue;
+      if ((typeof x.code === 'string' && x.code.length > CODE_MAX) ||
+        (many && x.codes.slice(0, CODE_SLOTS).some(c => typeof c === 'string' && c.length > CODE_MAX))) continue;
+      list.push(withCodes({
         name: String(x.name == null ? '' : x.name).slice(0, NAME_MAX) || '选手 ' + (list.length + 1),
         color: /^#[0-9a-f]{6}$/i.test(x.color) ? x.color.toLowerCase() : PALETTE[list.length % PALETTE.length],
         enabled: x.enabled !== false,
-        code: x.code,
-      });
+        cur: many ? Math.floor(Number(x.current)) - 1 : 0,
+        codes: many ? x.codes : undefined,
+        code: typeof x.code === 'string' ? x.code : undefined,
+      }));
     }
     if (!list.length) throw new Error('文件里没有可用的选手');
     return list;
@@ -768,11 +863,11 @@
   function applyImport(replace) {
     const list = pendingImport;
     if (!list) return;
-    if (replace && slots.some(s => !isUntouched(s.code)) &&
+    if (replace && slots.some(hasOwnCode) &&
       !confirm('替换会删掉现在的 ' + slots.length + ' 个选手和它们的代码，确定？')) return;
     const base = replace ? [] : slots;
     const take = list.slice(0, MAX_PLAYERS - base.length);
-    slots = base.concat(take.map(s => ({ ...s })));
+    slots = base.concat(take.map(s => ({ ...s, codes: s.codes.slice() })));
     closeImport();
     saveSlots();
     renderSlots();
@@ -845,7 +940,7 @@
   // src 是选手页里的那一项：比赛中途卡片换了位置，也还找得到是哪张
   function makePlayers(f) {
     return entrants(f).map(({ s, i }, n) => ({
-      id: n + 1, slot: i, src: s, name: slotName(s, i), color: s.color, code: s.code,
+      id: n + 1, slot: i, src: s, name: slotName(s, i), color: s.color, code: s.code, codeNo: s.cur + 1,
       decide: null, disqualified: false,
       stats: { errors: 0, lastError: '', calls: 0, totalMs: 0, maxMs: 0, timeouts: 0 },
     }));
@@ -962,7 +1057,7 @@
     errors.forEach((e, n) => {
       if (!e) return;
       ok = false;
-      setErr(players[n].src, '加载失败：' + e);
+      setErr(players[n].src, '编号 ' + players[n].codeNo + ' 的代码加载失败：' + e);
     });
     if (!ok) {
       pool.dispose();
